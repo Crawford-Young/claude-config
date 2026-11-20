@@ -448,6 +448,178 @@ test('#368: rule 6 blocks a commit in the claude-config main checkout on main; r
   assert.equal(guardRun(`cd ${cfg} && node scripts/land.mjs start s -m "x" -- a.md`, h, env), 0);
 });
 
+// --- #327: `xargs git add` / `xargs git checkout-index` are read; every other xargs payload is not ---
+
+test('#327: xargs git add gets rule 1 in a shared main checkout, through every xargs option form', () => {
+  const ws = tempDir('ws-');
+  const shop = join(ws, 'shop');
+  mkdirSync(shop);
+  const git = (...a) => execFileSync('git', ['-C', shop, ...a]);
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'root');
+  const wt = join(ws, '.worktrees', 'shop-1-x');
+  git('worktree', 'add', '-q', '-b', 'feat/x', wt);
+  const temp = tempDir('temp-repo-');
+  execFileSync('git', ['init', '-q', '-b', 'main', temp]);
+  const blocked = [
+    'git status --porcelain | cut -c4- | xargs git add --',
+    'xargs git add',
+    'xargs git add --',
+    'xargs git add -f',
+    'xargs -0 git add --',
+    'xargs --null git add --',
+    'xargs -r git add --',
+    'xargs --no-run-if-empty git add --',
+    'xargs -n 1 git add --',
+    'xargs -n1 git add --',
+    'xargs --max-args=1 git add --',
+    'xargs -I {} git add {}',
+    "xargs -d '\\n' git add --",
+    'xargs --delimiter=, git add --',
+    'xargs -0 -r -n 50 git add --',
+    `xargs git -C ${shop} add --`,
+  ];
+  inWorkspace(ws, () => {
+    for (const c of blocked) {
+      assert.match(staticCheck(c, shop) ?? '', /is banned/, `main checkout: ${c}`);
+      assert.match(staticCheck(`cd ${shop} && ${c}`, null) ?? '', /is banned/, `cd main checkout: ${c}`);
+    }
+    for (const c of blocked.filter((x) => !x.includes(shop))) {
+      assert.equal(staticCheck(c, wt), null, `linked worktree: ${c}`);
+      assert.equal(staticCheck(c, temp), null, `temp repo outside the workspace: ${c}`);
+    }
+    assert.equal(staticCheck(`xargs git -C ${wt} add --`, shop), null, '-C names the worktree');
+  });
+});
+
+test('#327: xargs shapes that are not a guarded git add still pass in a shared main checkout', () => {
+  const ws = tempDir('ws-');
+  const shop = join(ws, 'shop');
+  mkdirSync(shop);
+  execFileSync('git', ['init', '-q', '-b', 'main', shop]);
+  const allowed = [
+    'xargs git add -N',
+    'xargs -0 git add -N --',
+    'xargs git add --intent-to-add',
+    'xargs git diff',
+    'xargs git log',
+    'xargs git status',
+    'xargs rm',
+    'xargs grep foo',
+    'git ls-files | xargs grep -l TODO',
+    'grep xargs file',
+    'echo "xargs git add"',
+    'echo xargs git add -A',
+  ];
+  inWorkspace(ws, () => {
+    for (const c of allowed) assert.equal(staticCheck(c, shop), null, c);
+  });
+});
+
+test('#327: xargs option parsing follows GNU xargs: separate long-option values, --, -i, attached-only -i, -n consuming a word, bare xargs', () => {
+  const ws = tempDir('ws-');
+  const shop = join(ws, 'shop');
+  mkdirSync(shop);
+  execFileSync('git', ['init', '-q', '-b', 'main', shop]);
+  inWorkspace(ws, () => {
+    // Blocked: the command word is `git add` after the options.
+    for (const c of ['xargs --max-args 1 git add', 'xargs -- git add', 'xargs -i git add {}']) {
+      assert.match(staticCheck(c, shop) ?? '', /is banned/, c);
+    }
+    // `-i` takes its value attached only: `git` is the replace string, `add` the command.
+    assert.equal(staticCheck('xargs -igit add', shop), null, '-igit');
+    // `-n` takes the next word: `git` is its value, `add` the command.
+    assert.equal(staticCheck('xargs -n git add', shop), null, '-n git');
+    // Bare xargs runs echo.
+    assert.equal(staticCheck('xargs', shop), null, 'bare xargs');
+  });
+});
+
+test('#327: xargs git add of an env file in a linked worktree is refused by rule 2; .env.example passes', () => {
+  const ws = tempDir('ws-');
+  const shop = join(ws, 'shop');
+  mkdirSync(shop);
+  const git = (...a) => execFileSync('git', ['-C', shop, ...a]);
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'root');
+  const wt = join(ws, '.worktrees', 'shop-1-x');
+  git('worktree', 'add', '-q', '-b', 'feat/x', wt);
+  inWorkspace(ws, () => {
+    assert.match(staticCheck('xargs git add .env', wt) ?? '', /Refusing to stage\/commit a \.env/);
+    assert.equal(staticCheck('xargs git add .env.example', wt), null);
+  });
+});
+
+test('#327: through the hook process, xargs git add is blocked in the shared main checkout and passes in a linked worktree', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  assert.equal(guardRun(`cd ${cfg} && git add -A`, h, env), 2, 'control: the direct sweep is blocked');
+  for (const c of ['git status --porcelain | cut -c4- | xargs git add --', 'xargs -0 git add --', 'xargs -n 1 git add']) {
+    assert.equal(guardRun(`cd ${cfg} && ${c}`, h, env), 2, c);
+    assert.equal(guardRun(`cd ${wt} && ${c}`, h, env), 0, `linked worktree: ${c}`);
+  }
+  for (const c of ['xargs git add -N --', 'xargs git diff', 'xargs rm', 'xargs grep x']) {
+    assert.equal(guardRun(`cd ${cfg} && ${c}`, h, env), 0, c);
+  }
+});
+
+test('#327: xargs git checkout-index -f on the claude-config main checkout gets rule 6, through every xargs option form', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  const other = join(h, 'other');
+  mkdirSync(other);
+  execFileSync('git', ['init', '-q', '-b', 'main', other]);
+  const blocked = [
+    'xargs git checkout-index -f --',
+    'xargs git checkout-index --force --',
+    'xargs git checkout-index -fa',
+    'xargs -0 git checkout-index --force',
+    'xargs -0 git checkout-index --stdin -f',
+    'xargs --null git checkout-index -f --',
+    'xargs -r git checkout-index -f --',
+    'xargs --no-run-if-empty git checkout-index -f --',
+    'xargs -n 1 git checkout-index -f --',
+    'xargs -n1 git checkout-index -f --',
+    'xargs --max-args=1 git checkout-index -f --',
+    'xargs -I {} git checkout-index -f -- {}',
+    "xargs -d '\\n' git checkout-index -f --",
+    'xargs --delimiter=, git checkout-index -f --',
+    'git ls-files | xargs -0 git checkout-index -f --',
+  ];
+  for (const c of blocked) {
+    assert.equal(guardRun(`cd ${cfg} && ${c}`, h, env), 2, c);
+    assert.equal(guardRun(`cd ${other} && ${c}`, h, env), 0, `other repo: ${c}`);
+    assert.equal(guardRun(`cd ${wt} && ${c}`, h, env), 0, `linked worktree: ${c}`);
+  }
+  assert.equal(guardRun(`xargs git -C ${cfg} checkout-index -f --`, h, env), 2, 'git -C');
+  const prev = process.env.CLAUDE_CONFIG_REPO;
+  process.env.CLAUDE_CONFIG_REPO = cfg;
+  try {
+    assert.match(branchRules(`cd ${cfg} && xargs -0 git checkout-index --force`, h) ?? '', /No file restores on the claude-config main checkout/);
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_CONFIG_REPO;
+    else process.env.CLAUDE_CONFIG_REPO = prev;
+  }
+});
+
+test('#327: xargs git checkout-index without -f (it refuses existing files, #330) and other xargs payloads still pass', () => {
+  const { h, cfg } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  const allowed = [
+    'xargs git checkout-index --',
+    'xargs -0 git checkout-index -u --',
+    'xargs git checkout-index -a',
+    'xargs git checkout-index --stdin',
+    'xargs git diff',
+    'xargs git log',
+    'xargs rm',
+    'xargs grep x',
+    'grep xargs file',
+    'echo "xargs git checkout-index -f"',
+  ];
+  for (const c of allowed) assert.equal(guardRun(`cd ${cfg} && ${c}`, h, env), 0, c);
+});
+
 /** h/code/claude-config (the spawned hook's default cfgMain) on main, with hooks/,
  *  scripts/ and agents/ dirs, plus a linked worktree of it under h/code/.worktrees. */
 function cfgLayout() {

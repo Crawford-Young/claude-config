@@ -123,7 +123,9 @@
 // line belongs to the pipeline stage it runs in (inStage). These are the
 // shapes real sessions use: #291 cut the readers for every other prefix,
 // runner (xargs, find -exec, parallel) and shell (cmd, zsh, busybox), which
-// only guard development ever ran.
+// only guard development ever ran. Two xargs payloads are read again (#327),
+// past xargs's own options: `git add` (rules 1 and 2) and `git checkout-index`
+// (rule 6), the transcript shapes; xargs running anything else is unread.
 
 // Fail-CLOSED (the exception to the fail-open house rule, see _hooklib.mjs):
 // errors log to ~/.claude/hook-errors.log and block. A guard that crashed has
@@ -572,13 +574,15 @@ export function staticCheck(raw, cwd = null, tool = null) {
   //    bare-`.` check wants `.` (or `./`) as a whole argument: `.env`,
   //    `.github/…` and `./src/x.ts` are specific paths, not the whole tree.
   //    `git add -N .` (intent to add) stages no content; `-N -A` still sweeps
-  //    every tracked change, so only the bare `.` is exempt.
+  //    every tracked change, so only the bare `.` is exempt. An xargs-fed
+  //    `git add` takes its paths from a listing on stdin: a sweep too (#327).
   const calls = gitCalls(cmd, cwd, tool);
   const where = ' in a shared checkout: it carries concurrent sessions\' in-flight files. Stage explicit paths, or run it in a worktree named by a literal cd or git -C path.';
-  for (const { sub, args, repo } of calls) {
+  for (const { sub, args, repo, xargs } of calls) {
     const intent = args.some((a) => a === '--intent-to-add' || /^-[a-zA-Z]*N[a-zA-Z]*$/.test(a));
     let what = null;
-    if (sub === 'add' && args.some((a) => a === '--all' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(a))) what = 'git add -A/--all';
+    if (sub === 'add' && xargs && !intent) what = 'xargs git add';
+    else if (sub === 'add' && args.some((a) => a === '--all' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(a))) what = 'git add -A/--all';
     else if (sub === 'add' && !intent && args.some((a) => a === '.' || a === './')) what = 'git add .';
     else if (sub === 'commit' && args.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a))) what = 'git commit -a/--all';
     if (what && sharedCheckout(repo)) return `${what} is banned${where}`;
@@ -1239,16 +1243,61 @@ function isGate({ cmd, words: w }) {
 export function gitCalls(raw, cwd, tool = null) {
   const out = [];
   for (const { cmd, words: w, dir } of commands(raw, newScope(cwd, tool))) {
-    if (!/^git$/i.test(cmd)) continue;
-    let repo = dir;
-    let i = 1;
-    for (; i < w.length && w[i].startsWith('-'); i++) {
-      if (w[i] === '-C' && w[i + 1] !== undefined) repo = toDir(repo, w[++i]);
-      else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
+    if (/^git$/i.test(cmd)) out.push(gitCall(w, dir));
+    else if (/^xargs$/i.test(cmd)) {
+      // #327: through xargs, only the two git calls rules 1, 2 and 6 judge are read
+      // (marked xargs: their paths come from stdin); every other payload stays
+      // unread, as #291 left the runner readers.
+      const run = xargsRun(w);
+      const g = run && /^git$/i.test(commandName(run[0])) ? gitCall(run, dir) : null;
+      if (g && XARGS_GIT.has(g.sub)) out.push({ ...g, xargs: true });
     }
-    out.push({ sub: w[i] || null, args: w.slice(i + 1), repo });
   }
   return out;
+}
+
+/** A git call's subcommand, args and repo, from its words (`git` first). */
+function gitCall(w, dir) {
+  let repo = dir;
+  let i = 1;
+  for (; i < w.length && w[i].startsWith('-'); i++) {
+    if (w[i] === '-C' && w[i + 1] !== undefined) repo = toDir(repo, w[++i]);
+    else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
+  }
+  return { sub: w[i] || null, args: w.slice(i + 1), repo };
+}
+
+const XARGS_GIT = new Set(['add', 'checkout-index']);
+// GNU xargs: short options taking a value (attached `-n1` or the next word),
+// short ones whose optional value only attaches (`-i{}`, `-l1`, `-eEOF`), and
+// long ones taking a value (`--max-args=1` or `--max-args 1`).
+const XARGS_SHORT_VALUE = 'adEILnPs';
+const XARGS_SHORT_ATTACHED = 'eil';
+const XARGS_LONG_VALUE = /^--(?:arg-file|delimiter|max-args|max-procs|max-chars|process-slot-var)$/;
+
+/** The words of the command an `xargs` call runs (from its command word on),
+ *  read past xargs's own options, or null when it names none. */
+function xargsRun(w) {
+  let i = 1;
+  for (; i < w.length && w[i].startsWith('-') && w[i] !== '-'; i++) {
+    const a = w[i];
+    if (a === '--') {
+      i++;
+      break;
+    }
+    if (a.startsWith('--')) {
+      if (XARGS_LONG_VALUE.test(a)) i++;
+      continue;
+    }
+    for (let j = 1; j < a.length; j++) {
+      if (XARGS_SHORT_ATTACHED.includes(a[j])) break;
+      if (XARGS_SHORT_VALUE.includes(a[j])) {
+        if (j === a.length - 1) i++;
+        break;
+      }
+    }
+  }
+  return i < w.length ? w.slice(i) : null;
 }
 
 /** Every `gh` call's subcommand pair (`gh pr create` → sub 'pr', action
