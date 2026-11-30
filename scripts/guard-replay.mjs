@@ -30,7 +30,8 @@
 // commands, guarded, sessions, and the count per prefix. --full lists each unique prefixed command, redacted.
 // The checkout must be at or after #420 (its guard exports prefixCommands); an older one exits 1 saying so (#427).
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -147,6 +148,20 @@ const verdict = (fn, ...args) => {
     return `throws ${String(e?.message).slice(0, 60)}`;
   }
 };
+
+/** Remove a temp dir with fs/promises rm and retries: Node 24 on Windows makes rmSync throw EPERM
+ *  at once on a dir a live process holds, and its maxRetries never run (#172, #277). */
+export const removeTemp = (dir) => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+const pending = new Set();
+/** Queue a dir for sweepTemp, for a caller that cannot await its removal. */
+export const trackTemp = (dir) => void pending.add(dir);
+/** Remove every queued dir. */
+export async function sweepTemp() {
+  const dirs = [...pending];
+  pending.clear();
+  await Promise.all(dirs.map(removeTemp));
+}
 
 /** A temp repo on main: unborn, or born with one empty commit. The caller removes it. */
 function tempRepo(born) {
@@ -392,7 +407,7 @@ function hasRule5(g) {
     try {
       rule5.set(g, ruleOf(verdictText(() => g.branchRules('git commit -m x', dir, 'Bash'))) === '5');
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      trackTemp(dir);
     }
   }
   return rule5.get(g);
@@ -804,6 +819,14 @@ async function byRule(args) {
 }
 
 async function main() {
+  try {
+    await run();
+  } finally {
+    await sweepTemp();
+  }
+}
+
+async function run() {
   const args = parseArgs(process.argv.slice(2));
   if (args.byRule && args.paths.length <= 1 && !args.bad) return byRule(args);
   if (args.bodyEdits && args.paths.length <= 1 && !args.bad) return bodyEdits(args);
@@ -865,7 +888,7 @@ async function main() {
       }
       branch = `; --branch: ${calls} gitCalls, ${changed - before - calls} branchRules over ${commands.length * 2} probes (unborn + born)`;
     } finally {
-      for (const dir of Object.values(repos)) rmSync(dir, { recursive: true, force: true });
+      await Promise.all(Object.values(repos).map(removeTemp));
     }
   }
 
