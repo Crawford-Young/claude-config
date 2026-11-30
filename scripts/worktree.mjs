@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // worktree.mjs — create, pre-push lint, remove, and list feature worktrees.
 //
-//   node worktree.mjs new <repo> <slug> [--branch feat/<slug>] [--base main] [--install]
+//   node worktree.mjs new <repo-path> <slug> [--branch feat/<slug>] [--base <ref>] [--install]
 //   node worktree.mjs prepush <worktree-path> [--base main]
 //   node worktree.mjs remove <worktree-path> [--port <n>] [--dry-run]
 //   node worktree.mjs list [repo]
 //
-// `new` cuts the branch from origin/<default>, verifies the cut is clean, and
+// `new` cuts the branch from origin/<default> (or --base: origin/<ref> when it exists, else a
+// local branch or commit), verifies the cut is clean, and
 // copies env files per the repo's .worktreeinclude (default: .env, .env.local).
 // It prints no launch line: under the company model a worktree is worked by agents
 // spawned into it (named by session-name.mjs, #360), not by a pasted unit session.
@@ -62,10 +63,23 @@ function repoArg(p) {
   return resolveRepo(p);
 }
 
+/** The ref a new branch is cut from. `remoteHasRef` (the ls-remote probe found refs/heads/<ref>
+ *  on origin): origin/<ref>, once fetched. Otherwise only a local branch or commit: a stale
+ *  origin/<ref> tracking ref left by a branch deleted on the remote is never used. */
+function resolveBase(repo, ref, remoteHasRef) {
+  const verify = (cand) => git(repo, ['rev-parse', '--verify', '--quiet', `${cand}^{commit}`]).code === 0;
+  if (remoteHasRef) {
+    if (verify(`origin/${ref}`)) return `origin/${ref}`;
+    die(`--base ${ref}: fetched origin ${ref} but origin/${ref} does not resolve in ${repo}`);
+  }
+  if (verify(ref)) return ref;
+  die(`--base ${ref} resolves to nothing: origin has no branch ${ref} and nothing local by that name exists (no local branch or commit) in ${repo}`);
+}
+
 function cmdNew() {
   const repo = repoArg(args._[1]);
   const slug = args._[2];
-  if (!slug) die('usage: worktree.mjs new <repo> <slug> [--branch <name>] [--install]');
+  if (!slug) die('usage: worktree.mjs new <repo-path> <slug> [--branch <name>] [--base <ref>] [--install]');
 
   const repoName = basename(repo);
   const branch = args.branch || `feat/${slug}`;
@@ -74,13 +88,22 @@ function cmdNew() {
   if (existsSync(wtPath)) die(`worktree path already exists: ${wtPath}`);
   mkdirSync(worktreesDir(), { recursive: true });
 
-  gitOrDie(repo, ['fetch', 'origin', base]);
-  gitOrDie(repo, ['worktree', 'add', wtPath, '-b', branch, `origin/${base}`]);
+  // Probe the exact branch name (refs/heads/<base>; a bare name also matches refs ending in it).
+  // rc 0: origin has it, fetch and cut from origin/<base>. rc 2 (remote reachable, no such
+  // branch: a SHA or unpushed branch): resolve locally only, never a stale origin/<base>.
+  // Anything else (unreachable remote, auth) dies rather than cutting from a stale ref.
+  const probe = git(repo, ['ls-remote', '--exit-code', 'origin', `refs/heads/${base}`]);
+  if (probe.code !== 0 && probe.code !== 2) {
+    die(`git ls-remote origin refs/heads/${base} failed in ${repo}: ${probe.err}`);
+  }
+  if (probe.code === 0) gitOrDie(repo, ['fetch', 'origin', base]);
+  const resolved = resolveBase(repo, base, probe.code === 0);
+  gitOrDie(repo, ['worktree', 'add', wtPath, '-b', branch, resolved]);
 
-  // A branch cut from anything but origin/<base> drags foreign commits into the PR range.
-  const ahead = gitOrDie(wtPath, ['log', '--oneline', `origin/${base}..HEAD`]);
+  // A branch cut from anything but the base drags foreign commits into the PR range.
+  const ahead = gitOrDie(wtPath, ['log', '--oneline', `${resolved}..HEAD`]);
   if (ahead) {
-    log(`WARNING: new branch is not clean off origin/${base}:\n${ahead}`);
+    log(`WARNING: new branch is not clean off ${resolved}:\n${ahead}`);
   }
 
   // Env files: .worktreeinclude wins; otherwise the default pair.
@@ -104,7 +127,7 @@ function cmdNew() {
   const husky = huskyStubs(repo, wtPath);
 
   log(`worktree: ${wtPath}`);
-  log(`branch:   ${branch} (from origin/${base})`);
+  log(`branch:   ${branch} (from ${resolved})`);
   log(`env:      ${copied.length ? copied.join(', ') : 'none found to copy'}`);
   if (!includeText && copied.length === 0 && existsSync(join(repo, 'package.json'))) {
     log('note:     no .worktreeinclude and no env files found — verify none are needed.');
@@ -431,5 +454,5 @@ if (isMain(import.meta.url)) {
   else if (cmd === 'prepush') cmdPrepush();
   else if (cmd === 'remove') await cmdRemove();
   else if (cmd === 'list') cmdList();
-  else die('usage: worktree.mjs new <repo> <slug> | prepush <path> | remove <path> | list [repo]');
+  else die('usage: worktree.mjs new <repo-path> <slug> [--branch <name>] [--base <ref>] [--install] | prepush <path> | remove <path> | list [repo]');
 }

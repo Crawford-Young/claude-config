@@ -16,7 +16,7 @@ Assign every shared, exclusive resource before briefing: a distinct **dev-server
 
 ## Run each unit
 
-- Start each ticket with `node ~/code/claude-config/scripts/board.mjs start <repo>#<N>` (also `set <ref> <todo|in-progress|review|qa|done>`, `sweep [--apply]`), then `node ~/code/claude-config/scripts/worktree.mjs new <repo> <slug> --branch chore/<slug>` (`feat/`/`fix/` by kind; harness work is `chore/`), so the board and the worktree never drift.
+- Start each ticket with `node ~/code/claude-config/scripts/board.mjs start <repo>#<N>` (also `set <ref> <todo|in-progress|review|qa|done>`, `sweep [--apply]`), then `node ~/code/claude-config/scripts/worktree.mjs new <repo-path> <slug> --branch chore/<slug>` (`feat/`/`fix/` by kind; harness work is `chore/`), so the board and the worktree never drift.
 - Brief each unit with Goal / Scope / Done-when and its singleton; forbid `git stash`, `reset --hard`, push and PR, because a stash in a shared repo can take another unit's work.
 - Keep rules every unit shares in one file beside the batch state, never in a scratchpad, and name the commit-message folder in each brief, because a scratchpad path dies with its session (the philosophy-audit batch's unit-rules.md named a dead one for two windows).
 - Name every spawn `<role>_<kind>_<target>` from `session-name.mjs`, so audit and reflect group an issue's agents under it. Redo an existing name by SendMessage first only inside the resume bounds (SKILL.md Dispatch template: idle under 5 minutes, under 150k); a fresh dispatch picks a new role label (`review-2`), so the name you dispatch is the name you address.

@@ -333,8 +333,10 @@ function pushUpstream(root, origin, files, msg) {
   sh(up, 'git', ['push', 'origin', 'HEAD:main']);
 }
 
+// cwd = the fixture cfg: sync refuses to run from inside a different repo (#280), so the
+// test process's own cwd (this repo) must not leak in.
 const runSync = (env, files) =>
-  execHarness(script, ['sync', '--', ...files], { encoding: 'utf8', env });
+  execHarness(script, ['sync', '--', ...files], { encoding: 'utf8', env, cwd: env.CLAUDE_CONFIG_REPO });
 
 const headsMatch = (cfg) =>
   sh(cfg, 'git', ['rev-parse', 'HEAD']).trim() === sh(cfg, 'git', ['rev-parse', 'origin/main']).trim();
@@ -500,7 +502,7 @@ const head = (cfg) => sh(cfg, 'git', ['rev-parse', 'HEAD']).trim();
 
 /** sync expected to fail: returns the child's combined output. */
 function syncFails(env, files) {
-  const r = spawnHarness(script, ['sync', '--', ...files], { encoding: 'utf8', env });
+  const r = spawnHarness(script, ['sync', '--', ...files], { encoding: 'utf8', env, cwd: env.CLAUDE_CONFIG_REPO });
   assert.notEqual(r.status, 0, `sync was expected to stop:\n${r.stdout}`);
   return `${r.stdout}\n${r.stderr}`;
 }
@@ -638,7 +640,7 @@ test('sync puts a carried edit back when the ff-merge itself fails after the res
 
 // --- sync with no path: fast-forward a clean, strictly-behind main (#220) -----
 
-const runBareSync = (env) => execHarness(script, ['sync'], { encoding: 'utf8', env });
+const runBareSync = (env) => execHarness(script, ['sync'], { encoding: 'utf8', env, cwd: env.CLAUDE_CONFIG_REPO });
 
 test('sync with no path fast-forwards a clean main that is strictly behind', () => {
   const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
@@ -805,4 +807,87 @@ test('sync with no path refuses, keeping the file, when an untracked file sits a
 
   assert.equal(sh(cfg, 'git', ['rev-parse', 'HEAD']), head);
   assert.equal(readFileSync(join(cfg, 'new.md'), 'utf8'), 'mine\n');
+});
+
+// --- sync: refuses to run from inside a different repo (#280) -----------------
+//
+// sync works on CLAUDE_CONFIG_REPO whatever the cwd is, so a session sitting in another
+// repo that runs `land.mjs sync` believes it is syncing its own checkout. Repo identity is
+// the git common dir: a worktree of cfg is cfg; a repo elsewhere, or no repo, is judged on that.
+
+const norm = (s) => s.replaceAll('\\', '/').toLowerCase();
+const toplevel = (dir) => norm(sh(dir, 'git', ['rev-parse', '--show-toplevel']).trim());
+
+/** A second, unrelated repo under `root` with a subdirectory, to stand in as the caller's cwd. */
+function otherRepo(root) {
+  const other = join(root, 'other-repo');
+  mkdirSync(join(other, 'sub'), { recursive: true });
+  sh(root, 'git', ['init', other]);
+  sh(other, 'git', ['config', 'user.email', 't@t']);
+  sh(other, 'git', ['config', 'user.name', 't']);
+  writeFileSync(join(other, 'sub', 'x.txt'), 'x\n');
+  sh(other, 'git', ['add', '.']);
+  sh(other, 'git', ['commit', '-m', 'init']);
+  return other;
+}
+
+const upstreamHead = (origin) => sh(origin, 'git', ['rev-parse', 'main']).trim();
+
+test('sync from inside a different git repo exits non-zero, names both repos and the ff command, and touches nothing (#280)', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  const other = otherRepo(root);
+  const before = head(cfg);
+  const remoteRef = () => sh(cfg, 'git', ['rev-parse', 'refs/remotes/origin/main']).trim();
+  const remoteBefore = remoteRef();
+  assert.notEqual(remoteBefore, upstreamHead(origin), 'precondition: a fetch would move origin/main');
+
+  for (const cwd of [other, join(other, 'sub')]) {
+    const r = spawnHarness(script, ['sync'], { encoding: 'utf8', env, cwd });
+    assert.notEqual(r.status, 0, `cwd ${cwd}: sync should refuse:\n${r.stdout}`);
+    const err = norm(r.stderr);
+    assert.ok(err.includes(toplevel(other)), `stderr names the cwd repo toplevel: ${r.stderr}`);
+    assert.ok(err.includes(toplevel(cfg)), `stderr names the claude-config path: ${r.stderr}`);
+    assert.ok(err.includes(`git -c "${toplevel(other)}" merge --ff-only origin/main`), `stderr gives the manual ff command with the path double-quoted: ${r.stderr}`);
+    assert.equal(head(cfg), before, 'cfg HEAD unchanged');
+    assert.equal(remoteRef(), remoteBefore, 'refused before fetch: cfg origin/main unchanged');
+    assert.notEqual(head(cfg), upstreamHead(origin), 'nothing was fast-forwarded: main is still behind origin/main');
+  }
+});
+
+test('sync from inside a different git repo refuses the named-path form too (#280)', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  const other = otherRepo(root);
+  const before = head(cfg);
+
+  const r = spawnHarness(script, ['sync', '--', 'a.md'], { encoding: 'utf8', env, cwd: other });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.ok(norm(r.stderr).includes(toplevel(other)), r.stderr);
+  assert.equal(head(cfg), before);
+});
+
+test('sync from inside cfg, including a subdirectory, works as before (#280)', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'sub/b.md': 'b\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  execHarness(script, ['sync'], { encoding: 'utf8', env, cwd: join(cfg, 'sub') });
+  assert.ok(headsMatch(cfg));
+  assert.equal(head(cfg), upstreamHead(origin));
+});
+
+test('sync from inside a git worktree of cfg works: same repo (#280)', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
+  const wt = join(root, 'cfg-wt');
+  sh(cfg, 'git', ['worktree', 'add', '-b', 'feat/x', wt, 'HEAD']);
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  execHarness(script, ['sync'], { encoding: 'utf8', env, cwd: wt });
+  assert.equal(head(cfg), upstreamHead(origin), 'cfg main fast-forwarded');
+});
+
+test('sync from a directory in no git repo works (#280)', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  const nowhere = tempDir('land-norepo-');
+  execHarness(script, ['sync'], { encoding: 'utf8', env, cwd: nowhere });
+  assert.equal(head(cfg), upstreamHead(origin));
 });
