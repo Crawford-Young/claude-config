@@ -685,7 +685,7 @@ test('sync with no path says not-an-ancestor, not overlap, when main has diverge
   writeFileSync(join(cfg, 'a.md'), 'live edit\n');
   const head = sh(cfg, 'git', ['rev-parse', 'HEAD']);
 
-  assert.throws(() => runBareSync(env), (e) => /not an ancestor/.test(e.message) && !/overlap/i.test(e.message));
+  assert.throws(() => runBareSync(env), (e) => /not an ancestor/.test(e.message) && !/live edits overlap/i.test(e.message));
 
   assert.equal(sh(cfg, 'git', ['rev-parse', 'HEAD']), head);
   assert.equal(readFileSync(join(cfg, 'a.md'), 'utf8'), 'live edit\n');
@@ -701,6 +701,49 @@ test('sync with no path names only the overlapping paths when the edits are mixe
 
   assert.ok(!headsMatch(cfg));
   assert.equal(readFileSync(join(cfg, 'b.md'), 'utf8'), 'unrelated\n');
+});
+
+// --- sync with no path: the overlap refusal is true per path (#450) ------------
+
+test('sync with no path says an overlap identical to origin/main already landed and names sync -- <path>', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'a.md'), 'v2\n'); // the lane edit that has since landed
+  const head = sh(cfg, 'git', ['rev-parse', 'HEAD']);
+
+  assert.throws(
+    () => runBareSync(env),
+    (e) => /already landed/.test(e.message) && /sync -- a\.md/.test(e.message) && !/differs/.test(e.message),
+  );
+
+  assert.equal(sh(cfg, 'git', ['rev-parse', 'HEAD']), head, 'refusal still changes nothing');
+});
+
+test('sync with no path keeps the reconcile-by-hand wording for an overlap that differs, with no sync -- suggestion', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'a.md'), 'foreign edit\n');
+
+  assert.throws(
+    () => runBareSync(env),
+    (e) => /a\.md/.test(e.message) && /by hand/.test(e.message) && !/sync -- a\.md/.test(e.message) && !/already landed/.test(e.message),
+  );
+});
+
+test('sync with no path lists each overlapping path under the message true for it when landed and differing mix', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n', 'b.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'a.md'), 'v2\n');
+  writeFileSync(join(cfg, 'b.md'), 'foreign edit\n');
+
+  assert.throws(() => runBareSync(env), (e) => {
+    const m = e.message;
+    const landedAt = m.search(/already landed/);
+    const handAt = m.search(/by hand/);
+    const aAt = m.search(/sync -- a\.md/);
+    const bAt = m.lastIndexOf('b.md');
+    return landedAt >= 0 && handAt >= 0 && aAt >= 0 && !/sync -- [^\n]*b\.md/.test(m) && landedAt < aAt && aAt < handAt && handAt < bAt;
+  });
 });
 
 // --- worktree-branch merge: live edits the incoming range does not touch (#437) -
