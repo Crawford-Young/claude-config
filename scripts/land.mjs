@@ -314,7 +314,18 @@ function requireCleanMain() {
   const incoming = new Set(zList(cfg, ['diff', '--name-only', '--no-renames', 'HEAD', 'origin/main']));
   const overlap = zList(cfg, ['diff', '--name-only', '--no-renames']).filter((f) => incoming.has(f));
   if (overlap.length) {
-    die(`live edits overlap the incoming commits — the edit differs from what landed, so reconcile each file below by hand (never discard); sync -- <paths...> is only for paths landed through land.mjs start:\n${overlap.map((f) => `  ${f}`).join('\n')}`);
+    // Per path: byte-identical to origin/main means the edit already landed.
+    const landed = overlap.filter((f) => git(cfg, ['diff', '--quiet', 'origin/main', '--', f]).code === 0);
+    const differs = overlap.filter((f) => !landed.includes(f));
+    const list = (fs) => fs.map((f) => `  ${f}`).join('\n');
+    const parts = [];
+    if (landed.length) {
+      parts.push(`already landed (identical to origin/main) — run \`land.mjs sync -- ${landed.join(' ')}\`:\n${list(landed)}`);
+    }
+    if (differs.length) {
+      parts.push(`the edit differs from what landed, so reconcile each file below by hand (never discard); sync -- <paths...> is only for paths landed through land.mjs start:\n${list(differs)}`);
+    }
+    die(`live edits overlap the incoming commits — plain sync changed nothing.\n${parts.join('\n')}`);
   }
 }
 
