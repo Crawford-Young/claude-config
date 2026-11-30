@@ -13,8 +13,9 @@
 // start: fetch → worktree add chore/<slug> from origin/main → apply the main
 //        checkout's diff for the named paths (untracked files copied) →
 //        commit. Pushing and opening the PR stay with the user's approval.
-// sync:  with no path, fast-forward a clean main (refuses live edits, divergence,
-//        or any branch but main). With paths: verify the live edits match
+// sync:  with no path, fast-forward main (refuses staged changes, unstaged
+//        edits in files the incoming commits touch, divergence, or any
+//        branch but main). With paths (start lane only): verify the live edits match
 //        origin/main for those paths, then
 //        restore tracked copies and fast-forward the main checkout. Untracked
 //        copies of incoming additions (named or not) are adopted if identical,
@@ -288,8 +289,9 @@ function describeKept(kept) {
 }
 
 // No path named: the plain post-merge fast-forward. Only a checkout on main
-// with no tracked live edits qualifies; the named-path form is the one that
-// reconciles around other sessions' edits (claude-config#220).
+// with no staged changes and no unstaged edit in a file the incoming commits
+// touch qualifies; unstaged edits elsewhere ride through the fast-forward
+// (#437). The named-path form (start lane only) reconciles around overlapping edits (#220).
 function requireCleanMain() {
   const branch = currentBranch(cfg);
   if (branch !== 'main' && branch !== 'master') {
@@ -300,8 +302,17 @@ function requireCleanMain() {
   const status = spawnSync('git', ['-C', cfg, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });
   if (status.status !== 0) die(`git status failed:\n${status.stderr}`);
   const dirty = status.stdout.replace(/\r?\n$/, '');
-  if (dirty) {
-    die(`live edits on the main checkout — name the paths you landed (sync -- <paths...>) to reconcile around them:\n${dirty}`);
+  if (!dirty) return;
+  if (dirty.split(/\r?\n/).some((l) => l[0] !== ' ')) {
+    die(`live edits on the main checkout include staged changes — unstage them (the main checkout never commits) and re-run sync:\n${dirty}`);
+  }
+  if (git(cfg, ['merge-base', '--is-ancestor', 'HEAD', 'origin/main']).code !== 0) {
+    die('HEAD is not an ancestor of origin/main — a fast-forward is impossible (main has diverged); nothing was reset.');
+  }
+  const incoming = new Set(zList(cfg, ['diff', '--name-only', '--no-renames', 'HEAD', 'origin/main']));
+  const overlap = zList(cfg, ['diff', '--name-only', '--no-renames']).filter((f) => incoming.has(f));
+  if (overlap.length) {
+    die(`live edits overlap the incoming commits — the edit differs from what landed, so reconcile each file below by hand (never discard); sync -- <paths...> is only for paths landed through land.mjs start:\n${overlap.map((f) => `  ${f}`).join('\n')}`);
   }
 }
 

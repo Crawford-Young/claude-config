@@ -661,15 +661,80 @@ test('sync with no path is a no-op success when already up to date', () => {
   assert.ok(headsMatch(cfg));
 });
 
-test('sync with no path refuses, resetting nothing, when a tracked file has a live edit', () => {
+test('sync with no path refuses, resetting nothing, when a live edit is on a path the incoming range touches', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'a.md'), 'foreign edit\n');
+  const head = sh(cfg, 'git', ['rev-parse', 'HEAD']);
+
+  assert.throws(() => runBareSync(env), (e) => /a\.md/.test(e.message) && /by hand/.test(e.message) && /land\.mjs start/.test(e.message));
+
+  assert.ok(!headsMatch(cfg), 'HEAD did not move');
+  assert.equal(sh(cfg, 'git', ['rev-parse', 'HEAD']), head);
+  assert.equal(readFileSync(join(cfg, 'a.md'), 'utf8'), 'foreign edit\n');
+});
+
+test('sync with no path says not-an-ancestor, not overlap, when main has diverged from origin/main', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'local.md'), 'local\n');
+  sh(cfg, 'git', ['add', 'local.md']);
+  sh(cfg, 'git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'local commit']);
+  writeFileSync(join(cfg, 'a.md'), 'live edit\n');
+  const head = sh(cfg, 'git', ['rev-parse', 'HEAD']);
+
+  assert.throws(() => runBareSync(env), (e) => /not an ancestor/.test(e.message) && !/overlap/i.test(e.message));
+
+  assert.equal(sh(cfg, 'git', ['rev-parse', 'HEAD']), head);
+  assert.equal(readFileSync(join(cfg, 'a.md'), 'utf8'), 'live edit\n');
+});
+
+test('sync with no path names only the overlapping paths when the edits are mixed', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'a.md'), 'overlap\n');
+  writeFileSync(join(cfg, 'b.md'), 'unrelated\n');
+
+  assert.throws(() => runBareSync(env), (e) => /a\.md/.test(e.message) && !/b\.md/.test(e.message));
+
+  assert.ok(!headsMatch(cfg));
+  assert.equal(readFileSync(join(cfg, 'b.md'), 'utf8'), 'unrelated\n');
+});
+
+// --- worktree-branch merge: live edits the incoming range does not touch (#437) -
+
+test('sync with no path fast-forwards around an unstaged live edit the incoming commits do not touch', () => {
   const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
   pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
   writeFileSync(join(cfg, 'b.md'), 'foreign edit\n');
 
-  assert.throws(() => runBareSync(env), /live edits/);
+  runBareSync(env);
 
-  assert.ok(!headsMatch(cfg), 'HEAD did not move');
-  assert.equal(readFileSync(join(cfg, 'b.md'), 'utf8'), 'foreign edit\n');
+  assert.ok(headsMatch(cfg), 'HEAD == origin/main');
+  assert.equal(readFileSync(join(cfg, 'a.md'), 'utf8').replace(/\r\n/g, '\n'), 'v2\n');
+  assert.equal(readFileSync(join(cfg, 'b.md'), 'utf8'), 'foreign edit\n', 'live edit byte-identical');
+});
+
+test('sync with no path leaves the fast-forwarded live edit unstaged', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'b.md'), 'foreign edit\n');
+
+  runBareSync(env);
+
+  assert.ok(headsMatch(cfg));
+  assert.equal(sh(cfg, 'git', ['diff', '--cached', '--name-only']), '', 'nothing staged');
+  assert.equal(sh(cfg, 'git', ['diff', '--name-only']).trim(), 'b.md', 'edit still an unstaged worktree change');
+});
+
+test('the named form sync -- <incoming path> still refuses in the worktree-branch-merge setup', () => {
+  const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n', 'b.md': 'v1\n' });
+  pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
+  writeFileSync(join(cfg, 'b.md'), 'foreign edit\n');
+
+  assert.throws(() => runSync(env, ['a.md']), /live edits differ from origin\/main/);
+
+  assert.ok(!headsMatch(cfg));
 });
 
 test('sync with no path refuses when main has diverged from origin/main', () => {
