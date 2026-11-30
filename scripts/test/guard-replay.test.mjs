@@ -440,10 +440,11 @@ test('an AskUserQuestion counts as asked only when it is the next call or names 
   assert.equal(verdictOf(block('3', gate, [follow('ls'), ask('The guard blocked the piped gate; rerun it unpiped?'), follow(rerun, { result: 'rc=0' })])), 'true');
   assert.equal(verdictOf(block('3', gate, [ask('Which colour for the badge?'), follow(rerun, { result: 'rc=0' })])), 'true', 'the next call');
   const repo = mainRepo();
+  const bashRepo = repo.replace(/\\/g, '/'); // bash drops an unquoted backslash
   asConfigRepo(repo, () => {
-    const restore = `git -C ${repo} checkout -- a.md`;
+    const restore = `git -C ${bashRepo} checkout -- a.md`;
     assert.equal(verdictOf(block('6', restore, [follow('ls'), ask('Discard the edit to a.md with git restore?')])), 'true');
-    assert.equal(verdictOf(block('6', restore, [follow('ls'), ask('Which colour?'), follow(`git -C ${repo} checkout -- a.md b.md`)])), 'undecided');
+    assert.equal(verdictOf(block('6', restore, [follow('ls'), ask('Which colour?'), follow(`git -C ${bashRepo} checkout -- a.md b.md`)])), 'undecided');
   });
 });
 
@@ -504,22 +505,24 @@ function asConfigRepo(repo, fn) {
 }
 test('rules 5 and 6 replay through the checkout\'s rules while the repo is on the branch the block names', () => {
   const repo = mainRepo();
+  const bashRepo = repo.replace(/\\/g, '/'); // bash drops an unquoted backslash
   const reason = `"${repo}" is on main — never commit to the default branch.`;
-  assert.equal(classify(block('5', `git -C ${repo} status`, [], { reason }), withRule5).why, SINCE_FIXED);
-  assert.equal(classify(block('5', `git -C ${repo} commit -m x`, [], { reason }), withRule5).why, 'no harm: a temp repo', 'still blocked: judged on');
+  assert.equal(classify(block('5', `git -C ${bashRepo} status`, [], { reason }), withRule5).why, SINCE_FIXED);
+  assert.equal(classify(block('5', `git -C ${bashRepo} commit -m x`, [], { reason }), withRule5).why, 'no harm: a temp repo', 'still blocked: judged on');
   const elsewhere = `"${repo}" is on master — never commit to the default branch.`;
-  assert.notEqual(classify(block('5', `git -C ${repo} status`, [], { reason: elsewhere }), withRule5).why, SINCE_FIXED, 'another branch now: not replayed');
+  assert.notEqual(classify(block('5', `git -C ${bashRepo} status`, [], { reason: elsewhere }), withRule5).why, SINCE_FIXED, 'another branch now: not replayed');
   asConfigRepo(repo, () => {
-    assert.equal(classify(block('6', `git -C ${repo} status`), guard).why, SINCE_FIXED);
-    assert.notEqual(classify(block('6', `git -C ${repo} checkout -- a.md`), guard).why, SINCE_FIXED);
+    assert.equal(classify(block('6', `git -C ${bashRepo} status`), guard).why, SINCE_FIXED);
+    assert.notEqual(classify(block('6', `git -C ${bashRepo} checkout -- a.md`), guard).why, SINCE_FIXED);
   });
 });
 
 test('a rephrase whose harm the check cannot decide is undecided; dropping the action is true', () => {
   const repo = mainRepo();
-  const restore = `git -C ${repo} checkout -- a.md`;
+  const bashRepo = repo.replace(/\\/g, '/'); // bash drops an unquoted backslash
+  const restore = `git -C ${bashRepo} checkout -- a.md`;
   asConfigRepo(repo, () => {
-    assert.equal(verdictOf(block('6', restore, [follow(`git -C ${repo} checkout -- a.md b.md`)])), 'undecided');
+    assert.equal(verdictOf(block('6', restore, [follow(`git -C ${bashRepo} checkout -- a.md b.md`)])), 'undecided');
     assert.equal(verdictOf(block('6', restore, [follow('ls')])), 'true');
   });
 });
