@@ -30,3 +30,10 @@ Validation note (2026-07-23): "yak2peak climb to gc" re-picked for next ranked s
 - officially cracked - crack ep 1 — user pick, A/B backup; gamer-slang "cracked". User trimmed the "(114th in the world)" parenthetical.
 - cracked under supervision - crack ep 1 — user pick, A/B backup; idiom twist on a moment (the in-game corp audits/Slacker tag).
 Why backups avoid "cracker": user worried the lead could get flagged as a racial slur, so backups carry a different joke. Rejected same day: the chicken came first, cracked under pressure, forgot to record the game, fell through the cracks, slacker cracker, certified cracker, the cracker jack prize was a chicken, #1 cracker (actually 114th), your favorite egg miner, guess what was in the egg.
+
+## Video titles (2026-11-02, Crack review ep 1, chronological cut, A/B test set)
+
+- im addicted to crack the game - crack ep 1 — user-written; pattern `<shock pun on the game name> - <series tag> ep <n>`.
+- your favorite cracker - crack ep 1 — user-written, carried over from the 10-27 set.
+- cracked all night long - crack ep 1 — user-written; the one-night run (the video's own framing: "21 days" in-game, one real night).
+Cut the same day (user's call on a recommendation): officially cracked, cracked under supervision.
