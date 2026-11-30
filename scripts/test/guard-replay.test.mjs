@@ -1,10 +1,10 @@
 // node --test scripts/test/guard-replay.test.mjs — guard-replay over a fixture
 // transcript and two tiny fake checkouts whose staticCheck differs on one command.
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { execHarness, spawnHarness, tempDir } from './_spawn.mjs';
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -258,7 +258,8 @@ export const branchRules = () => null;`);
 // ---- --by-rule (#368): live bash-guard blocks per rule, sorted true / false by a stated check ----
 
 const repoRoot = join(dirname(script), '..');
-const { classify, ruleOf, load } = await import(pathToFileURL(script).href);
+const { classify, ruleOf, load, removeTemp, sweepTemp, trackTemp } = await import(pathToFileURL(script).href);
+after(() => sweepTemp());
 const guard = await load(repoRoot);
 const SHARED = 'C:/Users/u/code/shop';
 const WT = 'C:/Users/u/code/.worktrees/shop-1-x';
@@ -947,4 +948,30 @@ test('the guard-replay header comment documents --prefixes', () => {
   const head = readFileSync(script, 'utf8').split('\n').slice(0, 40).join('\n');
   assert.match(head, /--prefixes/);
   assert.match(head, /#420/);
+});
+
+// ---- #277: temp repos are removed with fs/promises rm and retries ----
+
+test('a --branch run leaves no gr-born-/gr-unborn- dir in its temp root', () => {
+  const root = tempDir('gr-root-');
+  const cfg = config({ 's.jsonl': [bash('git commit -m x')] });
+  const co = checkout('return null;');
+  const env = { CLAUDE_CONFIG_DIR: cfg, TEMP: root, TMP: root, TMPDIR: root };
+  execHarness(script, [co, co, '--branch'], { env });
+  assert.deepEqual(readdirSync(root).filter((n) => n.startsWith('gr-')), []);
+});
+
+test('removeTemp retries a dir a live process holds, then removes it', async () => {
+  const dir = tempDir('gr-hold-');
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},700)'], { cwd: dir, stdio: 'ignore' });
+  await removeTemp(dir);
+  child.kill();
+  assert.equal(existsSync(dir), false);
+});
+
+test('sweepTemp removes the dirs the sync rule probe left behind', async () => {
+  const dir = tempDir('gr-left-');
+  trackTemp(dir);
+  await sweepTemp();
+  assert.equal(existsSync(dir), false);
 });
