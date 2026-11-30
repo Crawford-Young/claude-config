@@ -643,8 +643,8 @@ test('#368 review: rule 6 judges the toplevel, so a subdir or a junction into th
   const blocked = [
     ['cd hooks && git commit -m x', cfg],
     ['git commit -m x', join(cfg, 'hooks')],
-    [`git -C ${join(cfg, 'scripts')} commit -m x`, h],
-    [`cd ${junction} && git commit -m x`, h],
+    [`git -C ${join(cfg, 'scripts').replace(/\\/g, '/')} commit -m x`, h], // bash drops an unquoted backslash (#440)
+    [`cd ${junction.replace(/\\/g, '/')} && git commit -m x`, h],
     ['git restore x', join(cfg, 'hooks')],
     ['git switch y', join(cfg, 'hooks')],
   ];
@@ -833,6 +833,48 @@ test('#163 review: many assignments next to many git calls, substitutions or blo
     blocks: (n) => `${assigns(n, (i) => `$W${i} = 'x'`)}; ${'if ($x) { true }; '.repeat(n)}`,
   };
   for (const [name, make] of Object.entries(shapes)) assertLinear(make, hookPathRun, 500, name);
+});
+
+// --- #440: backslash-newline pins, unquoted drive-path cd ---
+
+test('#440: a backslash-newline continuation is read as one git push (pin)', () => {
+  assert.deepEqual(gatedVerbs('git \\\npush origin x', null), ['git push']);
+  assert.deepEqual(gatedVerbs("bash -c 'git \\\npush origin x'", null), ['git push']);
+  assert.deepEqual(gatedVerbs('bash -c "git \\\npush origin x"', null), ['git push']);
+});
+
+const DRIVE_WT = 'C:\\Users\\u\\code\\.worktrees\\x';
+
+test('#440: an unquoted bash cd C:\\… target is an unknown dir (bash drops the backslashes)', { skip: process.platform !== 'win32' }, () => {
+  assert.equal(repoOf(`cd ${DRIVE_WT}; git commit -m x`, '/cwd', 'Bash'), UNKNOWN_DIR, 'cd Bash');
+  assert.equal(repoOf(`pushd ${DRIVE_WT}; git commit -m x`, '/cwd', 'Bash'), UNKNOWN_DIR, 'pushd Bash');
+});
+
+test('#440: quoted, slashed and PowerShell drive targets still resolve', { skip: process.platform !== 'win32' }, () => {
+  const wt = /^C:[\\/]Users[\\/]u[\\/]code[\\/]\.worktrees[\\/]x$/i;
+  assert.match(String(repoOf(`cd '${DRIVE_WT}'; git commit -m x`, '/cwd', 'Bash')), wt, 'single-quoted');
+  assert.match(String(repoOf(`cd "${DRIVE_WT}"; git commit -m x`, '/cwd', 'Bash')), wt, 'double-quoted');
+  assert.match(String(repoOf('cd C:/Users/u/code/.worktrees/x; git commit -m x', '/cwd', 'Bash')), wt, 'forward slashes');
+  assert.match(String(repoOf('cd /c/Users/u/code/.worktrees/x; git commit -m x', '/cwd', 'Bash')), wt, 'Git Bash /c/');
+  assert.match(String(repoOf(`cd ${DRIVE_WT}; git commit -m x`, '/cwd', 'PowerShell')), wt, 'PowerShell cd');
+  assert.match(String(repoOf(`Set-Location ${DRIVE_WT}; git commit -m x`, '/cwd', 'PowerShell')), wt, 'Set-Location');
+});
+
+test('#440: rule 1 blocks a sweep after an unquoted bash cd C:\\… from a shared main checkout', { skip: process.platform !== 'win32' }, () => {
+  const ws = tempDir('ws-');
+  const shop = join(ws, 'shop');
+  mkdirSync(shop);
+  const git = (...a) => execFileSync('git', ['-C', shop, ...a]);
+  git('init', '-q', '-b', 'main');
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'root');
+  const wt = join(ws, '.worktrees', 'shop-1-x');
+  git('worktree', 'add', '-q', '-b', 'feat/x', wt);
+  // bash drops the backslashes of the unquoted word, the cd fails, and the sweep runs in the shop.
+  inWorkspace(ws, () => {
+    assert.match(staticCheck(`cd ${wt}; git add -A`, shop, 'Bash') ?? '', /is banned/, 'unquoted');
+    assert.equal(staticCheck(`cd '${wt}'; git add -A`, shop, 'Bash'), null, 'quoted: the worktree');
+    assert.equal(staticCheck(`cd ${wt}; git add -A`, shop, 'PowerShell'), null, 'PowerShell: the worktree');
+  });
 });
 
 test('#171: a bash ( … ) subshell restores the dir its cd moved', () => {

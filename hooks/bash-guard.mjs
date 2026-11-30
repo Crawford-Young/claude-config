@@ -88,9 +88,10 @@
 // through every literal cd/Set-Location/pushd clause before THAT call, in text
 // order (`git -C` on top) — so `cd a; git status; cd docs && git commit`
 // commits in docs, and `echo "git commit" >> notes` is an echo. Only a literal
-// target is read (`~` expands): a variable, a substitution, `cd -`, a popd or
-// an option the guard doesn't know leaves the repo unknown until the next
-// literal cd or absolute `git -C` (#368). A bash ( … ) subshell, pipeline stage
+// target is read (`~` expands): a variable, a substitution, `cd -`, a popd,
+// a drive-relative `C:x` (what bash makes of an unquoted `C:\a\b`) or an
+// option the guard doesn't know leaves the repo unknown until the next
+// literal cd or absolute `git -C` (#368, #440). A bash ( … ) subshell, pipeline stage
 // or background job keeps its cd to itself. A quoted command handed to a
 // shell (`bash -c`, `sh -c`, `powershell -Command`, `eval`) is parsed as the command it is,
 // and so is every command substitution the shell would run — `…`, $(…), <(…),
@@ -113,8 +114,9 @@
 // `2> f`, `2>&1`, `<<<w`), wherever it stands, are no words of the call, so
 // `>log git push` and `git >log push` are git push; a closed substitution is
 // part of its word (`x=$(command git push)` is one push, read in its body);
-// under Bash a backslash quotes the next character, so `g\it` is git (a word
-// opening with a drive path, `C:\…`, keeps its separators); and env -C /
+// under Bash a backslash quotes the next character, so `g\it` is git, and an
+// unquoted `cd C:\a\b` is bash's `cd C:ab`, a dir the guard can't resolve
+// (#440; quoted, slashed or under PowerShell it is the path); and env -C /
 // --chdir runs its call in its dir, where every rule that reads a call's dir
 // judges it (#427). A
 // POSIX shell's command line is found past -c, alone or in a flag cluster
@@ -154,9 +156,9 @@ export { pushGateStateFile };
 const workspaceRoot = () => process.env.CLAUDE_WORKSPACE_ROOT || join(homedir(), 'code');
 
 /** A dir the guard can't resolve: a cd target that is not literal (a variable,
- *  a substitution, `cd -`), a popd, or a relative cd from one. Distinct from
- *  null, which means "no info". Rule 1 counts either as a shared checkout; rule
- *  6 fails open on both. Not a string, so it can never reach spawnSync or
+ *  a substitution, `cd -`, a drive-relative `C:x`), a popd, or a relative cd
+ *  from one. Distinct from null, which means "no info". Rule 1 counts either
+ *  as a shared checkout; rule 6 fails open on both. Not a string, so it can never reach spawnSync or
  *  path.resolve as a path. */
 export const UNKNOWN_DIR = Object.freeze({ unknown: 'dir' });
 
@@ -406,17 +408,15 @@ function wordSpanEnd(s, i, tool) {
  *  word, and so is a closed substitution with the text around it
  *  (`x=$(a b)`), as the shell reads it (wordSpanEnd). Under Bash a backslash
  *  quotes the next character, so `plain` drops it: unquoted always (`g\it` is
- *  git, `a\ b` one word), in double quotes only before $ ` " \ and newline —
- *  except in a word that opens with a drive path (`C:\Users\…`), read as the
- *  Windows path it names. Other shells keep every backslash. Unbalanced
- *  quotes: plain whitespace split. */
+ *  git, `a\ b` one word, `C:\a\b` is `C:ab` as bash reads it, #440), in double
+ *  quotes only before $ ` " \ and newline. Other shells keep every backslash.
+ *  Unbalanced quotes: plain whitespace split. */
 function scanWords(clause, tool = null) {
   const bash = tool === 'Bash';
   const plain = [];
   const raw = [];
   let p = null; // the word being read, or null between words
   let r = '';
-  let drive = false; // the word opens with a drive path: its backslashes are path separators
   for (let i = 0; i < clause.length; ) {
     const ch = clause[i];
     if (/\s/.test(ch)) {
@@ -428,7 +428,6 @@ function scanWords(clause, tool = null) {
     if (p === null) {
       p = '';
       r = '';
-      drive = /^[A-Za-z]:\\/.test(clause.slice(i, i + 3));
     }
     if (ch === "'") {
       const e = clause.indexOf("'", i + 1);
@@ -449,7 +448,7 @@ function scanWords(clause, tool = null) {
       p += body;
       r += clause.slice(i, j + 1);
       i = j + 1;
-    } else if (bash && !drive && ch === '\\' && i + 1 < clause.length) {
+    } else if (bash && ch === '\\' && i + 1 < clause.length) {
       const n = clause[i + 1];
       p += n === '\n' ? '' : n;
       r += ch + n;
@@ -955,7 +954,9 @@ const CASE_PATTERN = /^\(?(?!(?:esac|fi|done)\)+$)[^()]+\)$/;
 const GIT_OPT_WITH_ARG = /^(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env)$/;
 /** The dir a cd to `p` from `dir` lands in, read only from a literal target
  *  (#368): a path, null (a relative target with no cwd: no info) or
- *  UNKNOWN_DIR (`cd -`, a target holding a variable or a substitution, or a
+ *  UNKNOWN_DIR (`cd -`, a target holding a variable or a substitution, a
+ *  drive-relative `C:x` — Git Bash's reading of an unquoted `C:\a\b`, whose
+ *  dir hangs on drive state the guard doesn't track (#440) — or a
  *  relative target from an unknown dir). `~` expands, and so does a leading
  *  `$HOME`, `${HOME}`, `$USERPROFILE` or `$env:USERPROFILE` — no other
  *  variable. On Windows a Git Bash `/c/…` (or bare `/c`) is the drive path
@@ -964,6 +965,7 @@ const toDir = (dir, p) => {
   if (p === '-') return UNKNOWN_DIR;
   p = p.replace(/^(?:\$HOME|\$\{HOME\}|\$USERPROFILE|\$env:USERPROFILE)(?=[/\\]|$)/, '~');
   if (/[$`]/.test(p)) return UNKNOWN_DIR;
+  if (/^[A-Za-z]:(?![\\/])/.test(p)) return UNKNOWN_DIR;
   let e = expandHome(p);
   if (process.platform === 'win32') e = e.replace(/^\/([a-zA-Z])(?:\/|$)/, (_, d) => `${d.toUpperCase()}:/`);
   if (isAbsolute(e)) return e;
