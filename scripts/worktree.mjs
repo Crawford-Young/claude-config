@@ -133,9 +133,9 @@ function huskyStubs(repo, wtPath) {
   const src = join(repo, '.husky', '_');
   if (existsSync(join(src, 'h'))) {
     cpSync(src, join(wtPath, '.husky', '_'), { recursive: true });
-    return 'copied .husky/_ stubs from the main checkout (hooks need node_modules: pass --install, or run pnpm install)';
+    return `copied .husky/_ stubs from the main checkout (hooks need node_modules: pass --install, or run ${installCommand(wtPath).join(' ')})`;
   }
-  log('WARNING: husky repo, but the main checkout has no .husky/_ stubs to copy — commit-msg (commitlint) will not run in this worktree until you run `pnpm install` (or `pnpm exec husky`) in it.');
+  log(`WARNING: husky repo, but the main checkout has no .husky/_ stubs to copy — commit-msg (commitlint) will not run in this worktree until you run \`${installCommand(wtPath).join(' ')}\` in it.`);
   return null;
 }
 
@@ -197,7 +197,7 @@ function cmdPrepush() {
   // The worktree's own install wins; one without node_modules borrows the main checkout's
   // (its config then comes from the main checkout too: commitlint reads it from its cwd).
   const home = [wtPath, repo].find((d) => commitlintCli(d));
-  if (!home) die(`commitlint config ${config} found but @commitlint/cli is not installed in ${wtPath} or ${repo} — run pnpm install, then re-run prepush`);
+  if (!home) die(`commitlint config ${config} found but @commitlint/cli is not installed in ${wtPath} or ${repo} — run ${installCommand(wtPath).join(' ')}, then re-run prepush`);
   const head = gitOrDie(wtPath, ['rev-parse', 'HEAD']);
   const r = spawnSync(process.execPath, [commitlintCli(home), '--from', from, '--to', head], { cwd: home, encoding: 'utf8' });
   if (r.error) die(`commitlint could not run: ${r.error.message}`);

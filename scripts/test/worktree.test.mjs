@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { execHarness, spawnHarness, tempDir } from './_spawn.mjs';
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
@@ -368,6 +368,13 @@ test('prepush fails closed with commitlint uninstalled, and borrows the main che
   const none = spawnHarness(script, ['prepush', wt], { env });
   assert.equal(none.status, 1);
   assert.match(none.stderr, /commitlint config package\.json found but @commitlint\/cli is not installed/);
+  assert.match(none.stderr, /run pnpm install, then re-run prepush/);
+
+  writeFileSync(join(wt, 'bun.lock'), '');
+  const bun = spawnHarness(script, ['prepush', wt], { env });
+  assert.match(bun.stderr, /run bun install, then re-run prepush/);
+  assert.doesNotMatch(bun.stderr, /pnpm/);
+  unlinkSync(join(wt, 'bun.lock'));
 
   fakeCommitlint(repo);
   const borrowed = spawnHarness(script, ['prepush', wt], { env });
@@ -493,6 +500,18 @@ test('new copies the main checkout husky stubs so commit-msg runs, or warns loud
   const bare = execHarness(script, ['new', repo, 'nostubs'], { encoding: 'utf8', env });
   assert.match(bare, /WARNING: husky repo.*pnpm install/);
   assert.ok(!existsSync(join(root, '.worktrees', 'app-nostubs', '.husky', '_')));
+
+  // a Bun repo (bun.lock committed) is told bun, not pnpm
+  writeFileSync(join(repo, 'bun.lock'), '');
+  sh(repo, 'git', ['add', 'bun.lock']);
+  sh(repo, 'git', ['commit', '-m', 'add bun lock']);
+  sh(repo, 'git', ['push', 'origin', 'main']);
+  const bunOut = execHarness(script, ['new', repo, 'bunstubs'], { encoding: 'utf8', env });
+  assert.match(bunOut, /WARNING: husky repo.*`bun install`/);
+  assert.doesNotMatch(bunOut, /pnpm/);
+  sh(repo, 'git', ['rm', '-q', 'bun.lock']);
+  sh(repo, 'git', ['commit', '-m', 'drop bun lock']);
+  sh(repo, 'git', ['push', 'origin', 'main']);
 
   mkdirSync(join(repo, '.husky', '_'), { recursive: true });
   writeFileSync(join(repo, '.husky', '_', 'commit-msg'), '#!/usr/bin/env sh\n. "$(dirname "$0")/h"');
