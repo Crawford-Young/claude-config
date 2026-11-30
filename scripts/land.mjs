@@ -22,9 +22,11 @@
 //        refused before any reset if not, as is an untracked file where they
 //        add a directory. Other sessions' live edits in files the incoming
 //        commits also touch are saved as patches, reset, and 3-way re-applied
-//        after the merge.
+//        after the merge. Run from inside a different git repo, sync refuses (#280):
+//        it acts on claude-config whatever the cwd is, which a session in another
+//        repo would take for its own checkout.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
@@ -316,7 +318,33 @@ function requireCleanMain() {
   }
 }
 
+// Repo identity is the git common dir (a worktree of cfg is cfg). Absolute,
+// realpath'd, slash- and case-normalized so Windows spellings compare equal.
+function commonDir(dir) {
+  const r = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (r.code !== 0 || !r.out) return null;
+  let p = r.out;
+  try {
+    p = realpathSync(p);
+  } catch {
+    // unresolvable: compare the spelling git gave
+  }
+  return p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function refuseOtherRepoCwd() {
+  const cwd = process.cwd();
+  const here = commonDir(cwd);
+  if (here === null || here === commonDir(cfg)) return;
+  const top = git(cwd, ['rev-parse', '--show-toplevel']).out || cwd;
+  die(
+    `sync acts on claude-config (${cfg}), but the cwd is inside a different git repo (${top}) — nothing was fetched or reset. ` +
+      `To fast-forward that repo instead: git -C "${top}" merge --ff-only origin/main; to sync claude-config, re-run sync from inside ${cfg}.`,
+  );
+}
+
 function cmdSync() {
+  refuseOtherRepoCwd();
   const files = args._.length > 1 ? paths() : [];
   gitOrDie(cfg, ['fetch', 'origin']);
   if (files.length === 0) requireCleanMain();

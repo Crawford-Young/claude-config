@@ -11,7 +11,7 @@ The main checkout of every code repo never leaves `main` — all branch work hap
 ## Create
 
 ```
-node ~/code/claude-config/scripts/worktree.mjs new <repo-path> <slug> [--branch feat/x] [--install]
+node ~/code/claude-config/scripts/worktree.mjs new <repo-path> <slug> [--branch feat/x] [--base <ref>] [--install]
 ```
 
 `<repo-path>` is a repo name (`claude-config`, `web/site`: found under `~/code`, then its `web`/`games`/`apps` folders) or an absolute or `./` path; run it from any cwd. A name found under `~/code` wins over a same-named folder in the cwd; write `./name` for that one.

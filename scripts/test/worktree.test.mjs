@@ -523,3 +523,168 @@ test('new copies the main checkout husky stubs so commit-msg runs, or warns loud
   assert.match(out, /husky:\s+copied/);
   assert.doesNotMatch(out, /WARNING: husky/);
 });
+
+// ---- new --base: any ref git can resolve, not only origin/<branch> (#280) ----
+
+/** An unpushed local branch `wip` one commit ahead of main; returns its sha. */
+function localOnlyBranch(repo) {
+  sh(repo, 'git', ['checkout', '-b', 'wip']);
+  writeFileSync(join(repo, 'wip.txt'), 'wip\n');
+  sh(repo, 'git', ['add', 'wip.txt']);
+  sh(repo, 'git', ['commit', '-m', 'wip commit']);
+  const sha = sh(repo, 'git', ['rev-parse', 'HEAD']).trim();
+  sh(repo, 'git', ['checkout', 'main']);
+  return sha;
+}
+const headOf = (wt) => sh(wt, 'git', ['rev-parse', 'HEAD']).trim();
+
+test('new --base <b> cuts from origin/<b> when it exists on the remote (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  sh(repo, 'git', ['checkout', '-b', 'develop']);
+  writeFileSync(join(repo, 'dev.txt'), 'd\n');
+  sh(repo, 'git', ['add', 'dev.txt']);
+  sh(repo, 'git', ['commit', '-m', 'dev']);
+  sh(repo, 'git', ['push', '-u', 'origin', 'develop']);
+  const sha = sh(repo, 'git', ['rev-parse', 'HEAD']).trim();
+  sh(repo, 'git', ['checkout', 'main']);
+
+  const r = spawnHarness(script, ['new', repo, 'fromremote', '--base', 'develop'], { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(headOf(join(root, '.worktrees', 'app-fromremote')), sha);
+  assert.match(r.stdout, /from origin\/develop/);
+  assert.doesNotMatch(r.stdout, /WARNING: new branch is not clean/);
+});
+
+test('new --base <local branch never pushed> succeeds from that branch and names it (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  const sha = localOnlyBranch(repo);
+
+  const r = spawnHarness(script, ['new', repo, 'fromlocal', '--base', 'wip'], { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(headOf(join(root, '.worktrees', 'app-fromlocal')), sha);
+  assert.match(r.stdout, /branch:.*feat\/fromlocal.*\bwip\b/);
+  assert.doesNotMatch(r.stdout, /from origin\/wip/, 'not claimed to come from a remote ref that does not exist');
+  assert.doesNotMatch(r.stdout, /WARNING: new branch is not clean/);
+});
+
+test('new --base <sha of an unpushed local commit> succeeds at that commit and names it (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  const sha = localOnlyBranch(repo);
+
+  const r = spawnHarness(script, ['new', repo, 'fromsha', '--base', sha], { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(headOf(join(root, '.worktrees', 'app-fromsha')), sha);
+  assert.ok(r.stdout.includes(sha.slice(0, 7)), `log names the sha: ${r.stdout}`);
+  assert.doesNotMatch(r.stdout, /WARNING: new branch is not clean/);
+});
+
+test('new --base <ref that resolves nowhere> fails naming the ref and creates no worktree (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+
+  const r = spawnHarness(script, ['new', repo, 'ghost', '--base', 'nope-ref'], { env });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.match(r.stderr, /nope-ref/);
+  assert.match(r.stderr, /resolves to nothing/, 'dies on resolution, not on a fetch error');
+  assert.ok(!existsSync(join(root, '.worktrees', 'app-ghost')), 'no worktree dir');
+  assert.doesNotMatch(sh(repo, 'git', ['worktree', 'list']), /app-ghost/);
+});
+
+test('new with an unreachable origin dies naming the failed ls-remote probe and creates no worktree (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  // origin/main still exists as a stale ref; the remote itself is gone.
+  sh(repo, 'git', ['remote', 'set-url', 'origin', join(root, 'does-not-exist.git')]);
+
+  for (const extra of [[], ['--base', 'main']]) {
+    const r = spawnHarness(script, ['new', repo, 'dead', ...extra], { env });
+    assert.notEqual(r.status, 0, `args ${extra}: should fail:\n${r.stdout}`);
+    assert.match(r.stderr, /ls-remote/);
+    assert.match(r.stderr, /ls-remote origin refs\/heads\/main/);
+    assert.ok(!existsSync(join(root, '.worktrees', 'app-dead')), 'no worktree dir');
+  }
+});
+
+test('new --base <b> probes the exact branch: remote x/<b> plus an unpushed local <b> cuts from local <b> (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  const sha = localOnlyBranch(repo);
+  sh(repo, 'git', ['push', 'origin', 'main:refs/heads/x/wip']);
+
+  const r = spawnHarness(script, ['new', repo, 'suffix', '--base', 'wip'], { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(headOf(join(root, '.worktrees', 'app-suffix')), sha);
+  assert.doesNotMatch(r.stdout, /from origin\/wip/);
+});
+
+/** A branch `gone` pushed then deleted on the remote only: origin/gone survives as a stale tracking ref. */
+function staleTrackingRef(root, repo) {
+  sh(repo, 'git', ['checkout', '-b', 'gone']);
+  writeFileSync(join(repo, 'gone.txt'), 'g\n');
+  sh(repo, 'git', ['add', 'gone.txt']);
+  sh(repo, 'git', ['commit', '-m', 'gone commit']);
+  sh(repo, 'git', ['push', 'origin', 'gone']);
+  const sha = sh(repo, 'git', ['rev-parse', 'HEAD']).trim();
+  sh(repo, 'git', ['checkout', 'main']);
+  sh(join(root, 'origin.git'), 'git', ['branch', '-D', 'gone']);
+  return sha;
+}
+
+test('new --base <b> with a stale origin/<b> and no local <b> dies naming origin and <b> (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  staleTrackingRef(root, repo);
+  sh(repo, 'git', ['branch', '-D', 'gone']);
+
+  const r = spawnHarness(script, ['new', repo, 'stale', '--base', 'gone'], { env });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.match(r.stderr, /origin has no branch gone/);
+  assert.ok(!existsSync(join(root, '.worktrees', 'app-stale')), 'no worktree dir');
+});
+
+test('new --base <b> with a stale origin/<b> and a local <b> cuts from the local one (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+  sh(repo, 'git', ['checkout', '-b', 'gone']);
+  writeFileSync(join(repo, 'gone.txt'), 'g\n');
+  sh(repo, 'git', ['add', 'gone.txt']);
+  sh(repo, 'git', ['commit', '-m', 'gone commit']);
+  sh(repo, 'git', ['push', 'origin', 'gone']);
+  // local gone moves one commit past the stale origin/gone
+  writeFileSync(join(repo, 'gone2.txt'), 'g2\n');
+  sh(repo, 'git', ['add', 'gone2.txt']);
+  sh(repo, 'git', ['commit', '-m', 'gone local']);
+  const sha = sh(repo, 'git', ['rev-parse', 'HEAD']).trim();
+  sh(repo, 'git', ['checkout', 'main']);
+  sh(join(root, 'origin.git'), 'git', ['branch', '-D', 'gone']);
+
+  const r = spawnHarness(script, ['new', repo, 'stalelocal', '--base', 'gone'], { env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(headOf(join(root, '.worktrees', 'app-stalelocal')), sha);
+  assert.doesNotMatch(r.stdout, /from origin\/gone/);
+});
+
+test('the usage line documents --base for a slug-less new and for an unknown command (#280)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root };
+
+  const noSlug = spawnHarness(script, ['new', repo], { env });
+  assert.notEqual(noSlug.status, 0);
+  assert.match(noSlug.stderr, /usage:.*--base/s);
+
+  const unknown = spawnHarness(script, ['frobnicate'], { env });
+  assert.notEqual(unknown.status, 0);
+  assert.match(`${unknown.stdout}\n${unknown.stderr}`, /usage:.*--base/s);
+});
