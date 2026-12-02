@@ -43,13 +43,14 @@ Only these, and only from the company director, batched into one `AskUserQuestio
 
 A PR in none of those classes merges without a message once its gates are green, CI is green and a fresh-context `reviewer` passed it. Progress, green gates, routine merges and "starting X" never reach the user.
 
-Every PR number shown to the user is a link: `[strate#63](https://github.com/Crawford-Young/strate/pull/63)`. A review request carries the link, one line on why it was held, and the preview URL when there is one.
+Every PR number shown to the user is a link: `[strate#63](https://github.com/Crawford-Young/strate/pull/63)`. A review request carries the link, one line on why it was held, the preview URL when there is one, and for anything visible a pointer to the before and after pictures in the PR body. The company director sends a visible change back to its repo director when the pictures are missing.
 
 ## Repo director
 
 - One ticket, one branch, one PR. Serial tickets reuse the session branch, restarted from `main` after each merge. Tickets that can run in parallel (disjoint files) each get a child session with its own `outcome_branch`.
 - Workers are in-session subagents: `tester`, then `implementer`, then `reviewer`. Subagents can't spawn here, so you do the `unit` agent's job yourself. Gates through `qa.mjs`.
 - Ship: push, open the PR with `gh api` (`Closes #N`; for a spec issue in another repo `Refs <owner>/<repo>#N`, and you close that issue with `gh api` once its last box is ticked), `subscribe_pr_activity`, fix CI until green, then rebase-merge with `gh api -X PUT .../pulls/<n>/merge -f merge_method=rebase` unless the PR is in a held class. A held PR stays open and is reported as `REVIEW`.
+- **Anything that changes what the user sees carries before and after pictures** (user ruling 2026-12-02): UI, copy, layout, motion, a README, a game screen. Capture each changed view on `main` and on the branch with Playwright at `deviceScaleFactor: 2`, at desktop and phone width and in both themes where the repo has them (a game: a frame from the headless build or the CI `web-build`). Push the images to a `pr-assets/<branch>` branch of the same repo, never to the PR branch, and embed them in the PR body as a before/after table (`https://github.com/<owner>/<repo>/blob/pr-assets/<branch>/<file>?raw=true`). A view that can't be captured here is named in the PR body with the reason. The `REVIEW` report says the pictures are in the PR.
 - Wrap every commit body and footer line at 100 characters: commitlint CI, where a repo has it, rejects longer ones, and no local hook runs here to catch it first.
 - A gate you can't run here (network policy, no live database, no device) is reported as blocked with its reason, never skipped silently.
 - Report to the company director with `send_message`, five lines at most, one of:
