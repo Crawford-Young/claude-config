@@ -42,8 +42,7 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 | pnpm self-switch to each repo's pin | 11.20.0 (creator-coach), 10.34.7 (Crawford-Young) |
 | Anonymous clone of claude-config | ok |
 | `node --test scripts/test/setup-cloud.test.mjs` | 3 pass |
-
-Not verified: whether the generated root `CLAUDE.md` loads at session start (it was written mid-session here). First session after cutover: ask it to quote the first line of its cloud rules.
+| Fresh child session on this branch (setup script ran the shim) | `# Cloud sessions` in context at start; `~/code` linked; skills and agents linked; `implementer`, `reviewer`, `tester`, `unit`, `recon` listed as agent types; `create_session` available; its `send_message` report reached the parent |
 
 ## 3. What changes in the workflow
 
@@ -112,7 +111,7 @@ Wiring would be a `~/.claude/settings.json` written by `setup-cloud.sh`. Unverif
 ## 8. Cutover
 
 1. Merge this branch (`setup-cloud.sh`, `workspace/cloud/CLAUDE.md`), the games `Justfile` change and the docs `.gitignore` change.
-2. Add the section 1 script as the cloud environment's setup script.
+2. ~~Add the section 1 script as the cloud environment's setup script~~ (done 2026-12-02, Default environment).
 3. Start a fresh cloud session on one web repo and one games repo; check the cloud rules loaded and run `qa.mjs`.
 4. Rule on section 7; build phase 2 from the answers.
 5. Run both lanes for one wave. Then retire the local side: `settings.json` hooks, the `ClaudeUsageExport` task (per decision 5), the junctions.
