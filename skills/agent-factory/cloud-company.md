@@ -38,6 +38,7 @@ Only these, and only from the company director, batched into one `AskUserQuestio
    - data model: a schema or migration change, a new collection, table or stored field
    - a new dependency, a public API or breaking change in a published package
    - auth, payments, secrets or a server boundary
+   - anything that needs a step outside the repo before it is safe to merge: a migration to apply, an env var, a console or dashboard setting
    - work beyond the issue's Done-when, or a Done-when box that can't be met as written
 3. **A block only they can clear:** a credential, an approval card, hardware.
 
