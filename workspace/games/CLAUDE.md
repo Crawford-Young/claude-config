@@ -27,6 +27,10 @@ Adds the Godot stack. Applies to every project under `~/code/games/`.
 
 - **Logic in plain `RefCounted`/`Resource` scripts, not `Node._process`** — node-free scripts unit-test headlessly in GUT; logic in per-frame callbacks needs the whole scene tree.
 
+## Art & Assets
+
+- **Check a free asset library before settling for placeholder or flat graphics** (user ruling 2026-12-02): Poly Haven (CC0 HDRIs, PBR textures, models) first, then others of the same kind (ambientCG, Kenney, Quaternius). Take CC0 or a licence that allows shipping, record source and licence in the repo's README or a `CREDITS.md`, and route the files through LFS. A repo rule that reserves art for the user (dog-eat-dog's prop art) still wins; a host outside the network policy is reported as blocked.
+
 ## Godot Gotchas
 
 - New `class_name` scripts are invisible to headless GUT until the global script-class cache rebuilds — run `godot --headless --editor --quit --path .` after adding one; `--import` does NOT rebuild it.
