@@ -72,6 +72,7 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 | edge-deck | Frontend gates | CI is Windows-only and the shell uses `cfg(windows)` APIs; cargo gates and the app itself need the machine |
 | metroduel | Jest, typecheck, lint | EAS needs `expo.dev` plus a token; device and Maestro QA need a phone |
 | docs | — (prose) | Private, so it must be attached to any session that reads a spec |
+| cybond-specs | — (issues only, no code) | Private; holds scheduling-advisor's specs, so that repo's director attaches it |
 | flatline | Empty repo | — |
 
 ## 5. What cloud-only costs
