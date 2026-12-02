@@ -29,7 +29,7 @@ Adds the Godot stack. Applies to every project under `~/code/games/`.
 
 ## Art & Assets
 
-- **Check a free asset library before settling for placeholder or flat graphics** (user ruling 2026-12-02): Poly Haven (CC0 HDRIs, PBR textures, models) first, then others of the same kind (ambientCG, Kenney, Quaternius). Take CC0 or a licence that allows shipping, record source and licence in the repo's README or a `CREDITS.md`, and route the files through LFS. A repo rule that reserves art for the user (dog-eat-dog's prop art) still wins; a host outside the network policy is reported as blocked.
+- **Check a free asset library before settling for placeholder or flat graphics** (user ruling 2026-12-02): Poly Haven (CC0 HDRIs, PBR textures, models) first for 3D, Kenney first for 2D, then others of the same kind (ambientCG, Quaternius). Take CC0 or a licence that allows shipping, record source and licence in the repo's README or a `CREDITS.md`, and route the files through LFS, extending `.gitattributes` for a new format (`.hdr`, `.exr`, `.gltf`+`.bin`, `.fbx`). A repo rule that reserves art for the user (dog-eat-dog's prop art) still wins; a host outside the network policy is reported as blocked.
 
 ## Godot Gotchas
 
