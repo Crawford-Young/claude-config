@@ -1,0 +1,51 @@
+# Cloud company — on-demand doc, not a skill
+
+Read when directing work across repos from a cloud session. `workspace/cloud/CLAUDE.md` points here. It replaces `directing.md` in cloud: no worktrees, no board script, no ship question per PR.
+
+## Shape (user ruling 2026-12-02)
+
+| Tier | Is | Owns | Talks to |
+|---|---|---|---|
+| Company director | one cloud session, the only one the user reads | which repos get a director, the ledger, every message to the user | the user; repo directors |
+| Repo director | one cloud session per repo with open work | that repo's tickets end to end: plan, workers, gates, push, PR, CI, merge | the company director only |
+| Workers | whatever the repo director needs | one scoped task | their repo director only |
+
+The company director writes no code and reads no diffs. Its two jobs are to delegate and to filter: each repo director knows what matters to it from the other repos, and the user sees only what needs the user.
+
+## Company director
+
+- **Spawn** one repo director per repo with open work: `create_session` with `source_url` the repo, `title` `director_repo_<repo>`, `tags` `["company"]`, an explicit `model` per `agents/ROUTING.md`, never `permission_mode: plan` (nobody is there to approve it). The brief is short: the issue numbers (the issue body is the spec), your session id for reports, and the ledger lines that touch this repo. Attach `docs` only when an issue cites a spec there.
+- **Wait, don't poll.** A repo director messages you on the five events below and nothing else; a failed child arrives as a `<child-session-event>`. Check a silent one with `get_session` (`status_bucket`), not by reading its transcript.
+- **Ledger.** One line per event that outlives its repo: a merge, a release (`@crawfordyoung/ui 0.37.0`), a breaking change, a security advisory, a block. Keep it as comments on one batch issue in claude-config, so a fresh director resumes from it.
+- **Relay.** Forward a ledger line to a repo director only when it changes what that repo should do: a consumer of a released library, a pinned `strate-core` rev, a sibling with the same vulnerable dependency, a harness rule that just merged. One line, with the link. Everything else stays in the ledger, where any director can read it.
+- **Close** by auditing from GitHub (PR and issue state), never from reports, then one line per repo to the user.
+
+## What reaches the user
+
+Only these, and only from the company director, batched into one `AskUserQuestion` where it is a choice:
+
+1. **A question nothing answers.** The issue, the code, `docs` and the CLAUDE.md chain don't settle it, and a wrong guess costs a rework. A repo director decides everything else itself and records the call in the commit body.
+2. **A PR that needs their eyes**, held unmerged:
+   - design: the visible shape of UI, copy, motion, game feel, anything a preview answers better than a diff
+   - data model: a schema or migration change, a new collection, table or stored field
+   - a new dependency, a public API or breaking change in a published package
+   - auth, payments, secrets or a server boundary
+   - work beyond the issue's Done-when, or a Done-when box that can't be met as written
+3. **A block only they can clear:** a credential, an approval card, hardware.
+
+A PR in none of those classes merges without a message once its gates are green, CI is green and a fresh-context `reviewer` passed it. Progress, green gates, routine merges and "starting X" never reach the user.
+
+Every PR number shown to the user is a link: `[strate#63](https://github.com/Crawford-Young/strate/pull/63)`. A review request carries the link, one line on why it was held, and the preview URL when there is one.
+
+## Repo director
+
+- One ticket, one branch, one PR. Serial tickets reuse the session branch, restarted from `main` after each merge. Tickets that can run in parallel (disjoint files) each get a child session with its own `outcome_branch`.
+- Workers are in-session subagents: `tester`, then `implementer`, then `reviewer`. Subagents can't spawn here, so you do the `unit` agent's job yourself. Gates through `qa.mjs`.
+- Ship: push, open the PR with `gh api` (`Closes #N`), `subscribe_pr_activity`, fix CI until green, then rebase-merge with `gh api -X PUT .../pulls/<n>/merge -f merge_method=rebase` unless the PR is in a held class. A held PR stays open and is reported as `REVIEW`.
+- Report to the company director with `send_message`, five lines at most, one of:
+  - `DONE <repo>#<pr> <url> merged` plus a `LEDGER:` line when another repo should know
+  - `REVIEW <repo>#<pr> <url> <class>: <why, one line>` plus the preview URL
+  - `NEEDS_CONTEXT <repo>#<issue>: <question, with the options>`
+  - `BLOCKED <repo>#<issue>: <what, and who can clear it>`
+  - `IDLE` when every assigned issue is closed or held
+- Post review verdicts and anything unfinished to the issue before ending, because the container doesn't outlive the session.

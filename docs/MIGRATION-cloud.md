@@ -51,10 +51,10 @@ Not verified: whether the generated root `CLAUDE.md` loads at session start (it 
 |---|---|---|
 | Worktree per branch under `~/code/.worktrees/`; main checkouts never leave `main` | The container is the worktree; the session works on its assigned `claude/...` branch | One container per session, nothing shared |
 | `land.mjs` lane for claude-config (live junction surface) | Plain branch, PR, merge; edits go live in sessions started after the merge | No live surface to protect |
-| Push needs approval (bash-guard) | **Branch push is the checkpoint and is free; PR create and merge need approval** (decision 1) | Unpushed work dies with the container |
-| Hands-on UI QA on localhost, before push | QA on the branch's Vercel preview, before PR (decision 2) | The user can't reach the container's localhost |
+| Push, PR create and PR merge each need approval (bash-guard) | Branch push is free. A routine PR merges on green gates, green CI and a reviewer pass; a held-class PR waits for the user (user ruling 2026-12-02, `cloud-company.md`) | Unpushed work dies with the container; the user reads only what needs them |
+| Hands-on UI QA on localhost, before push | A design-class PR is held with its Vercel preview URL; the user QAs there before merge | The user can't reach the container's localhost |
 | `gh pr`, `gh issue`, `gh search`, `gh project` | `gh api` REST only | Cloud GitHub proxy refuses GraphQL and porcelain |
-| Agents spawn agents (depth 5), `<role>_<kind>_<target>` tree | Subagent depth is 1; a ticket batch is one cloud session per issue | Platform limit |
+| One director, agents spawn agents (depth 5) | One company director, one repo-director session per repo, in-session workers under each (`skills/agent-factory/cloud-company.md`). Subagent depth is 1; session nesting limit is 8 | Platform limit; user ruling 2026-12-02 |
 | Continuation = pasted prompt into a fresh window | Same prompt, as the first message of a new cloud session | Unchanged in substance |
 | `/rename`, statusline, WinRT toast | Session title in the app, no statusline, phone push notifications | Platform |
 | Hooks enforce the must-hold rules | No harness hook runs (section 6) | Not ported yet |
@@ -101,8 +101,7 @@ Wiring would be a `~/.claude/settings.json` written by `setup-cloud.sh`. Unverif
 
 ## 7. Decisions
 
-1. **Push policy.** Proposed: session-branch push free, PR create and merge gated. The alternative (approve every push) risks losing work when a container is reclaimed.
-2. **UI QA order.** Proposed: push, QA on the Vercel preview, then approve the PR.
+1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02. Push is free, routine PRs merge unasked, held classes (design, data model, new dependency or public API, auth/payments/secrets, beyond Done-when) wait for the user. Open under it: are the three classes past design and data model the right list.
 3. **Hooks.** Port `bash-guard` (cloud mode) and `context-gauge` first, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
 4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
 5. **Claude usage card.** Retire it, or keep it and accept zeros.
