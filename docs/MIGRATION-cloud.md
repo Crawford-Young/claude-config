@@ -1,0 +1,119 @@
+# Migration — cloud-only coding (2026-12)
+
+Goal: every coding session runs in Claude Code on the web (claude.ai/code, desktop or phone), none in the terminal CLI. The Windows machine stays for what only it can do (section 5), not for coding.
+
+Status: **prepared, not cut over.** Phase 1 (below) is built and verified in a cloud container on 2026-12-02. Nothing local was changed or retired.
+
+## 1. How a cloud session gets the harness
+
+A cloud session is a fresh Linux container with the session's repos cloned flat under one directory (`/home/user/<repo>`). It has no `~/code`, no `~/.claude/settings.json`, none of the junctions `setup.ps1` makes. Before this change a cloud session loaded each repo's own `CLAUDE.md` and nothing else: no universal standards, no domain file, no skill index.
+
+`setup-cloud.sh` closes that. The cloud environment's setup script calls it on every fresh container, before Claude starts:
+
+```bash
+#!/bin/bash
+# Harness bootstrap. The logic is versioned in claude-config/setup-cloud.sh.
+if [ ! -d claude-config ]; then
+  git clone -q --depth 1 https://github.com/Crawford-Young/claude-config.git || true
+fi
+if [ -f claude-config/setup-cloud.sh ]; then
+  bash claude-config/setup-cloud.sh || true
+fi
+exit 0
+```
+
+claude-config is public, so a session that didn't attach it still gets a read-only copy of `main`. The script then:
+
+1. Links `~/code` to the checkout directory, so every `~/code/claude-config/...` and `~/code/docs/...` path in skills, scripts and repo `CLAUDE.md` files resolves unchanged.
+2. Runs `setup.sh`: skills, agents, rules and reference docs link exactly as on a local machine.
+3. Generates `<root>/CLAUDE.md` from `workspace/cloud/CLAUDE.md` (the cloud rules, first so they win), the universal file, the domain file of each domain present (Godot project → games, Tauri or Expo → apps, other `package.json` → web) and `skills/INDEX.md`. Claude Code loads it for any cwd under the root, so the index needs no SessionStart hook.
+4. Installs what the attached repos need: `just`, Godot 4.7.1 when a games repo is attached, and Git LFS objects (a cloud clone leaves pointer stubs).
+
+It takes about 7 s with all 15 repos attached and never fails the session: each step warns and moves on.
+
+## 2. Verified in a cloud container (2026-12-02)
+
+| Check | Result |
+|---|---|
+| `bash claude-config/setup-cloud.sh`, all repos attached | rc 0, 6.7 s; `~/code` linked, 14 skills + agents + rules linked, 290-line `CLAUDE.md` with web, games and apps |
+| dog-eat-dog `just import`, `just cache`, `just test` | rc 0; Scripts 38, Tests 714, Passing 714 |
+| what-is-dark `just import`, class cache, `just test`, `just audit` | rc 0; Scripts 21, Tests 338, Passing 338; `unique=46 baseline=46` |
+| `git lfs pull` (dog-eat-dog) | pointers replaced by real PNGs |
+| pnpm self-switch to each repo's pin | 11.20.0 (creator-coach), 10.34.7 (Crawford-Young) |
+| Anonymous clone of claude-config | ok |
+| `node --test scripts/test/setup-cloud.test.mjs` | 3 pass |
+
+Not verified: whether the generated root `CLAUDE.md` loads at session start (it was written mid-session here). First session after cutover: ask it to quote the first line of its cloud rules.
+
+## 3. What changes in the workflow
+
+| Local harness | Cloud | Why |
+|---|---|---|
+| Worktree per branch under `~/code/.worktrees/`; main checkouts never leave `main` | The container is the worktree; the session works on its assigned `claude/...` branch | One container per session, nothing shared |
+| `land.mjs` lane for claude-config (live junction surface) | Plain branch, PR, merge; edits go live in sessions started after the merge | No live surface to protect |
+| Push needs approval (bash-guard) | **Branch push is the checkpoint and is free; PR create and merge need approval** (decision 1) | Unpushed work dies with the container |
+| Hands-on UI QA on localhost, before push | QA on the branch's Vercel preview, before PR (decision 2) | The user can't reach the container's localhost |
+| `gh pr`, `gh issue`, `gh search`, `gh project` | `gh api` REST only | Cloud GitHub proxy refuses GraphQL and porcelain |
+| Agents spawn agents (depth 5), `<role>_<kind>_<target>` tree | Subagent depth is 1; a ticket batch is one cloud session per issue | Platform limit |
+| Continuation = pasted prompt into a fresh window | Same prompt, as the first message of a new cloud session | Unchanged in substance |
+| `/rename`, statusline, WinRT toast | Session title in the app, no statusline, phone push notifications | Platform |
+| Hooks enforce the must-hold rules | No harness hook runs (section 6) | Not ported yet |
+| `.env.local` with real credentials | None; placeholder env only (decision 6) | Environment variables are stored in plain text |
+| Scheduled local tasks | Cloud scheduled tasks (the daily tech update already is one) | — |
+
+## 4. Repo readiness
+
+| Repo | Gates in cloud | Blocked or unverified |
+|---|---|---|
+| claude-config | `node --test`, frontmatter, harness-map, audit | `board.mjs` (GitHub Projects is GraphQL); `reflect-gather`, `audit` spend, `budget-replay`, `ab/` read local transcripts or run `claude -p` |
+| dog-eat-dog, what-is-dark | Verified: import, GUT, launch, audit | Playtest gate needs a human on a build: dog-eat-dog has the CI `web-build` artifact, what-is-dark has no web export. Blender (`just export-course`) not installed; `download.blender.org` is outside the network policy |
+| component-library, carsickyak-site, portfolio-website, InstrumentTuner, scheduling-advisor, Crawford-Young | Expected to run as in CI (ubuntu); not run here | scheduling-advisor: migrations and "verify against the live DB" need Neon credentials |
+| creator-coach | Lint, typecheck | Unit and e2e suites start `mongodb-memory-server`, which downloads from `fastdl.mongodb.org`: not reachable under the current network policy (decision 7) |
+| strate | Frontend gates; `strate-core` cargo gates (CI runs them on ubuntu) | `tauri build` on Linux needs WebKitGTK (not installed, CI builds on Windows). The `~/.claude` probe gate has nothing real to read |
+| edge-deck | Frontend gates | CI is Windows-only and the shell uses `cfg(windows)` APIs; cargo gates and the app itself need the machine |
+| metroduel | Jest, typecheck, lint | EAS needs `expo.dev` plus a token; device and Maestro QA need a phone |
+| docs | — (prose) | Private, so it must be attached to any session that reads a spec |
+| flatline | Empty repo | — |
+
+## 5. What cloud-only costs
+
+These depend on the terminal CLI or the machine itself. Each needs a call, not a port.
+
+- **strate and edge-deck's Code panel watch local Claude Code.** They read `~/.claude/projects` and poll `claude agents --json`. With no terminal sessions there is nothing to show. Their data source would have to become the cloud sessions API, or the products pause (decision 4).
+- **The profile repo's Claude usage card goes to zeros.** `ClaudeUsageExport` parses local JSONL; cloud usage never lands there (decision 5).
+- **Harness evidence tooling loses its input.** `reflect-gather`, `audit`, `budget-replay`, `statusline/spend` and the `ab/` runner all read `~/.claude` transcripts, which in cloud live and die with one container.
+- **Hands-on passes stay on hardware:** Tauri windows, the 2560x720 Edge display, phone builds, Blender authoring, 3D feel rides, `clip-edit` on local VODs. Remote Control can attach a machine folder to a cloud session for these.
+- **`aderant/coe-skills`** is another org's repo and is not attached to the cloud GitHub scope.
+
+## 6. Hooks (phase 2, not built)
+
+No harness hook runs in cloud. The rules they enforce are prose in `workspace/cloud/CLAUDE.md` until ported.
+
+| Hook | Cloud fate |
+|---|---|
+| `bash-guard` | Needs a cloud mode: branch push free, PR create and merge recognised as `gh api .../pulls` and `.../merge` writes, approval read from a cloud transcript (record shape unverified). `git add -A` and `.env` rules port as they are |
+| `context-gauge`, `subagent-budget` | Likely port as they are; transcript paths need checking |
+| `agent-model-guard`, `fable-clearance-grant`, `pre/post-model-switch` | The model is picked in the app per session; the `FABLE OK` gate has no switch event to hook (decision 3) |
+| `session-start` | Index now comes from the generated `CLAUDE.md`; the in-progress issue list needs `gh api search/issues` |
+| `agent-name-guard`, `active-repo`, `browser-gate`, `notification-toast`, strate receiver | Drop: no tree, no statusline, no local Chrome, no toast, no strate |
+
+Wiring would be a `~/.claude/settings.json` written by `setup-cloud.sh`. Unverified that a cloud session reads one.
+
+## 7. Decisions
+
+1. **Push policy.** Proposed: session-branch push free, PR create and merge gated. The alternative (approve every push) risks losing work when a container is reclaimed.
+2. **UI QA order.** Proposed: push, QA on the Vercel preview, then approve the PR.
+3. **Hooks.** Port `bash-guard` (cloud mode) and `context-gauge` first, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
+4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
+5. **Claude usage card.** Retire it, or keep it and accept zeros.
+6. **Live-data work.** How a cloud session reaches Neon or Atlas: a per-session Neon branch via an API key saved as a network secret, or that work stays on the machine.
+7. **Network policy.** Allow `fastdl.mongodb.org` (creator-coach tests); `download.blender.org` and `expo.dev` only if those lanes move.
+8. **Board.** GitHub Projects moves need GraphQL. Keep the board on its automation only, or drop `board.mjs set`.
+
+## 8. Cutover
+
+1. Merge this branch (`setup-cloud.sh`, `workspace/cloud/CLAUDE.md`), the games `Justfile` change and the docs `.gitignore` change.
+2. Add the section 1 script as the cloud environment's setup script.
+3. Start a fresh cloud session on one web repo and one games repo; check the cloud rules loaded and run `qa.mjs`.
+4. Rule on section 7; build phase 2 from the answers.
+5. Run both lanes for one wave. Then retire the local side: `settings.json` hooks, the `ClaudeUsageExport` task (per decision 5), the junctions.
