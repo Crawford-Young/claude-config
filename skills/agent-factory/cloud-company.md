@@ -14,7 +14,7 @@ The company director writes no code and reads no diffs. Its two jobs are to dele
 
 ## Company director
 
-- **Spawn** one repo director per repo with open work: `create_session` with `source_url` the repo, `title` `director_repo_<repo>`, `tags` `["company"]`, an explicit `model` per `agents/ROUTING.md`, never `permission_mode: plan` (nobody is there to approve it). The brief is short: the issue numbers (the issue body is the spec), your session id for reports, and the ledger lines that touch this repo. Attach `docs` only when an issue cites a spec there.
+- **Spawn** one repo director per repo with open work: `create_session` with `source_url` the repo, `title` `director_repo_<repo>`, `tags` `["company"]`, an explicit `model` per `agents/ROUTING.md`, never `permission_mode: plan` (nobody is there to approve it). The brief is short: the issue numbers (the issue body is the spec), your session id for reports, and the ledger lines that touch this repo. Attach `docs` only when an issue cites a spec there. A repo's tickets can live elsewhere: Cybond's specs are the issues of private, issues-only `cybond-specs`, built in public `scheduling-advisor`, so that director attaches `cybond-specs`, its PRs say `Refs Crawford-Young/cybond-specs#N` and carry no strategy.
 - **Brief template.** Standing rules live in this file and the cloud rules, never in a brief, so a brief carries only what is particular to the ticket:
   ```
   You are the repo director for Crawford-Young/<repo>. Read ~/code/claude-config/skills/agent-factory/cloud-company.md, then the repo's CLAUDE.md.
