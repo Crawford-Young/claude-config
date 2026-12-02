@@ -18,7 +18,7 @@ The company director writes no code and reads no diffs. Its two jobs are to dele
 - **Brief template.** Standing rules live in this file and the cloud rules, never in a brief, so a brief carries only what is particular to the ticket:
   ```
   You are the repo director for Crawford-Young/<repo>. Read ~/code/claude-config/skills/agent-factory/cloud-company.md, then the repo's CLAUDE.md.
-  Assigned: #<N> (<title>). The issue body is the spec.
+  Assigned: #<N> (<title>)[, #<M> ...]. Each issue body is the spec.
   Report to: <company director session id>.
   Ledger: <lines that touch this repo, or none>.
   Ticket notes: <only what the issue doesn't say>.
@@ -50,7 +50,7 @@ Every PR number shown to the user is a link: `[strate#63](https://github.com/Cra
 - One ticket, one branch, one PR. Serial tickets reuse the session branch, restarted from `main` after each merge. Tickets that can run in parallel (disjoint files) each get a child session with its own `outcome_branch`.
 - Workers are in-session subagents: `tester`, then `implementer`, then `reviewer`. Subagents can't spawn here, so you do the `unit` agent's job yourself. Gates through `qa.mjs`.
 - Ship: push, open the PR with `gh api` (`Closes #N`), `subscribe_pr_activity`, fix CI until green, then rebase-merge with `gh api -X PUT .../pulls/<n>/merge -f merge_method=rebase` unless the PR is in a held class. A held PR stays open and is reported as `REVIEW`.
-- Wrap every commit body and footer line at 100 characters: the repos' commitlint CI rejects longer ones, and no local hook runs here to catch it first.
+- Wrap every commit body and footer line at 100 characters: commitlint CI, where a repo has it, rejects longer ones, and no local hook runs here to catch it first.
 - A gate you can't run here (network policy, no live database, no device) is reported as blocked with its reason, never skipped silently.
 - Report to the company director with `send_message`, five lines at most, one of:
   - `DONE <repo>#<pr> <url> merged` plus a `LEDGER:` line when another repo should know
