@@ -4,16 +4,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
 import { addExcludeLine, CLOUD_ENV, hookCommand, mergeHooks, WIRING } from '../cloud-hooks.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cloud-hooks.mjs', import.meta.url));
 const HOOKS = '/srv/claude-config/hooks';
-const gauge = `node ${HOOKS}/context-gauge.mjs`;
-const budget = `node ${HOOKS}/subagent-budget.mjs`;
+const gauge = `node "${HOOKS}/context-gauge.mjs"`;
+const budget = `node "${HOOKS}/subagent-budget.mjs"`;
 
 /** Every command wired under `event`, in order. */
 const commands = (settings, event) => (settings.hooks?.[event] ?? []).flatMap((g) => g.hooks.map((h) => h.command));
@@ -28,7 +28,12 @@ test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget
 });
 
 test('cloud bands: note 200k, handoff 250k, block 300k, as env strings', () => {
-  assert.deepEqual(CLOUD_ENV, { CLAUDE_CTX_NUDGE: '200000', CLAUDE_CTX_WARN: '250000', CLAUDE_CTX_BLOCK: '300000' });
+  assert.deepEqual(CLOUD_ENV, {
+    CLAUDE_CTX_NUDGE: '200000',
+    CLAUDE_CTX_WARN: '250000',
+    CLAUDE_CTX_BLOCK: '300000',
+    CLAUDE_CTX_CLOUD: '1',
+  });
 });
 
 test('an empty settings object gets the cloud bands in env', () => {
@@ -78,6 +83,18 @@ test('a second merge adds nothing', () => {
   assert.deepEqual(twice.settings, once);
 });
 
+test('the hook path is quoted, so a space in it survives the shell', () => {
+  assert.equal(hookCommand('/srv/claude config/hooks', 'context-gauge'), 'node "/srv/claude config/hooks/context-gauge.mjs"');
+});
+
+test('an unquoted entry from an earlier run counts as wired, so it is not duplicated', () => {
+  const old = (hook) => [{ hooks: [{ type: 'command', command: `node ${HOOKS}/${hook}.mjs` }] }];
+  const s = { env: CLOUD_ENV, hooks: { UserPromptSubmit: old('context-gauge'), PostToolUse: old('context-gauge'), PreToolUse: old('subagent-budget') } };
+  const { settings, changed } = mergeHooks(s, HOOKS);
+  assert.equal(changed, false);
+  assert.deepEqual(settings, s);
+});
+
 test('a hook already wired inside another group, any matcher, is not added again', () => {
   const s = { hooks: { PostToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: gauge }] }] } };
   assert.deepEqual(commands(mergeHooks(s, HOOKS).settings, 'PostToolUse'), [gauge]);
@@ -98,13 +115,13 @@ test('the exclude line is added once, after a missing final newline', () => {
 
 // --- the CLI, against real throwaway repos ---
 
-function repo() {
+function repo(hooks = HOOKS) {
   const dir = tempDir('cloud-hooks-');
   const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
   git('init', '-q');
   git('config', 'user.email', 't@example.invalid');
   git('config', 'user.name', 't');
-  const run = () => spawnHarness(SCRIPT, [dir, HOOKS]);
+  const run = () => spawnHarness(SCRIPT, [dir, hooks]);
   const settingsPath = join(dir, '.claude', 'settings.json');
   const exclude = () => readFileSync(join(dir, '.git', 'info', 'exclude'), 'utf8');
   return { dir, git, run, settingsPath, exclude };
@@ -160,6 +177,25 @@ test('malformed JSON is left alone, with a warning and exit 0', () => {
   assert.equal(res.status, 0);
   assert.match(res.stderr, /left alone/);
   assert.equal(readFileSync(r.settingsPath, 'utf8'), '{ not json');
+});
+
+test('a hooks path with a space is written quoted', () => {
+  const r = repo('/srv/claude config/hooks');
+  assert.equal(r.run().status, 0);
+  const settings = JSON.parse(readFileSync(r.settingsPath, 'utf8'));
+  assert.deepEqual(commands(settings, 'PreToolUse'), ['node "/srv/claude config/hooks/subagent-budget.mjs"']);
+});
+
+test('a directory that is not a work tree gets nothing written, with a warning and exit 0', () => {
+  const plain = tempDir('cloud-hooks-plain-');
+  const bare = tempDir('cloud-hooks-bare-');
+  spawnSync('git', ['init', '-q', '--bare', bare]);
+  for (const dir of [plain, bare]) {
+    const res = spawnHarness(SCRIPT, [dir, HOOKS], { env: { GIT_CEILING_DIRECTORIES: dirname(dir) } });
+    assert.equal(res.status, 0, dir);
+    assert.match(res.stderr, /WARNING.*left alone/, dir);
+    assert.ok(!existsSync(join(dir, '.claude')), `${dir}: no settings written`);
+  }
 });
 
 test('missing arguments are a usage error', () => {

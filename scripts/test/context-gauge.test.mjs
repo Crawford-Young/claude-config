@@ -208,7 +208,7 @@ test('nudge says stop at the next green commit, with no auto-compact framing', (
 });
 
 test('warn says checkpoint, then run the continuation skill', () => {
-  const text = warnText(210_000, thresholds(null, {}));
+  const text = warnText(210_000, thresholds(null, {}), null, {});
   assert.match(text, /What\/Verified\/Next\/Ruled out/);
   assert.match(text, /comment/i);
   assert.match(text, /continuation\/SKILL\.md/);
@@ -227,7 +227,45 @@ test('the window is named only when the floor applied', () => {
   assert.match(b, /200k window/);
   assert.match(b, /188k/);
   assert.match(b, /CONTEXT OK/);
-  assert.doesNotMatch(blockText(260_000, thresholds(null, {})), /window|auto-compact/i);
+  assert.doesNotMatch(blockText(260_000, thresholds(null, {}), null, {}), /window|auto-compact/i);
+});
+
+// A cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs) hands off to a fresh
+// director instead of pasting a continuation block into a window it can't open (#473).
+const CLOUD = { CLAUDE_CTX_CLOUD: '1' };
+const cloudT = { nudge: 200_000, warn: 250_000, blockAt: 300_000 };
+
+test('cloud warn: commit, post the director-handoff comment, send HANDOFF; no continuation skill', () => {
+  const text = warnText(260_000, cloudT, null, CLOUD);
+  assert.match(text, /260k/);
+  assert.match(text, /What\/Verified\/Next\/Ruled out/);
+  assert.match(text, /<!-- director-handoff -->/);
+  assert.match(text, /HANDOFF/);
+  assert.match(text, /company director/);
+  assert.match(text, /skills\/agent-factory\/cloud-company\.md/);
+  assert.match(text, /300k/);
+  assert.doesNotMatch(text, /continuation/i);
+});
+
+test('cloud block: the hand-off close-out replaces the cost line and the /exit-and-paste steps', () => {
+  const text = blockText(310_000, cloudT, null, CLOUD);
+  assert.match(text, /310k/);
+  assert.match(text, /300k hard stop/);
+  assert.match(text, /What\/Verified\/Next\/Ruled out/);
+  assert.match(text, /<!-- director-handoff -->/);
+  assert.match(text, /HANDOFF/);
+  assert.match(text, /skills\/agent-factory\/cloud-company\.md/);
+  assert.doesNotMatch(text, /continuation|\/exit|\/compact|pasted|\$0\.083|Past ~200k/);
+});
+
+test('local text is unchanged when CLAUDE_CTX_CLOUD is unset or empty', () => {
+  for (const env of [{}, { CLAUDE_CTX_CLOUD: '' }]) {
+    assert.match(warnText(210_000, thresholds(null, {}), null, env), /continuation\/SKILL\.md/);
+    const b = blockText(260_000, thresholds(null, {}), null, env);
+    assert.match(b, /\$0\.083 at 100-200k/);
+    assert.match(b, /\/exit, then a fresh session/);
+    assert.doesNotMatch(b, /HANDOFF|director-handoff/);
+  }
 });
 
 test('bands fire once and only escalate', () => {

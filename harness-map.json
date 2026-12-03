@@ -618,9 +618,9 @@
    "summary": "Called by setup-cloud.sh per checkout (#473): merges context-gauge (UserPromptSubmit, PostToolUse) and subagent-budget (PreToolUse) into the checkout's untracked .claude/settings.json, the only settings file a single-repo cloud session reads, and lists it in .git/info/exclude.",
    "rules": [
     "Merges, never overwrites; a rerun adds nothing",
-    "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 200k/250k/300k (owner ruling 2026-12-03)",
+    "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 200k/250k/300k (owner ruling 2026-12-03), and CLAUDE_CTX_CLOUD so context-gauge says hand off",
     "A tracked or malformed settings.json is left alone with a warning",
-    "Multi-repo sessions and project threads read no hooks; CLAUDE_CODE_AUTO_COMPACT_WINDOW on the environment is their backstop"
+    "The only context cap a cloud session has; multi-repo sessions and project threads read no hooks and have none"
    ]
   },
   {

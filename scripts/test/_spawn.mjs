@@ -30,8 +30,18 @@ const PATH_OVERRIDES = {
   CLAUDE_ISSUE_BODY_STATE: ['.claude', 'issue-body-approvals.json'],
   CLAUDE_ISSUE_BODY_STUB: ['.claude', 'issue-body-stub.md'],
 };
-/** Live-session identity must not leak into a child; a test that needs it passes it in `env`. */
-const SCRUBBED = ['CLAUDE_PID'];
+/** Live-session identity and the context bands (a cloud session's settings env sets them, #473)
+ *  must not leak into a child; a test that needs one passes it in `env`. */
+const SCRUBBED = [
+  'CLAUDE_PID',
+  'CLAUDE_CTX_WINDOW',
+  'CLAUDE_CTX_NUDGE',
+  'CLAUDE_CTX_WARN',
+  'CLAUDE_CTX_BLOCK',
+  'CLAUDE_CTX_CLOUD',
+  'CLAUDE_CTX_AGENT_SOFT',
+  'CLAUDE_CTX_AGENT_HARD',
+];
 
 /** Env vars that inject git config: GIT_CONFIG_GLOBAL / _SYSTEM / _NOSYSTEM / _PARAMETERS and the
  *  GIT_CONFIG_COUNT / _KEY_n / _VALUE_n family a CI box or cloud sandbox sets (#373), plus the

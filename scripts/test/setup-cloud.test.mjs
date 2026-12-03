@@ -93,10 +93,10 @@ test('each git checkout gets the hooks in an excluded settings.json; a tracked o
   assert.equal(r.status, 0, r.stderr);
   const settingsPath = join(s.root, 'site', '.claude', 'settings.json');
   const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-  const gauge = `node ${join(s.repo, 'hooks')}/context-gauge.mjs`;
+  const gauge = `node "${join(s.repo, 'hooks')}/context-gauge.mjs"`;
   assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: gauge }] }]);
   assert.deepEqual(settings.hooks.PostToolUse, [{ hooks: [{ type: 'command', command: gauge }] }]);
-  assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, `node ${join(s.repo, 'hooks')}/subagent-budget.mjs`);
+  assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, `node "${join(s.repo, 'hooks')}/subagent-budget.mjs"`);
   assert.equal(settings.env.CLAUDE_CTX_BLOCK, '300000');
   const exclude = () => readFileSync(join(s.root, 'site', '.git', 'info', 'exclude'), 'utf8');
   assert.equal(exclude().split('\n').filter((l) => l === '.claude/settings.json').length, 1);
