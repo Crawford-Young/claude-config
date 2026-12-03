@@ -16,8 +16,10 @@
  * metroduel tracks its enabledPlugins) is merged in the working copy and marked skip-worktree,
  * so its own keys still apply, `git status` stays clean and no commit or push carries the hooks;
  * nothing is written to the repo's history. Leaves the file alone, with a warning, when the
- * directory is not a git work tree, when a tracked file has local edits (skip-worktree would hide
- * them) or when it is not valid settings JSON.
+ * directory is not a git work tree, when a tracked file differs from HEAD (skip-worktree would hide
+ * the edit), when the checkout is sparse (git clears skip-worktree there) or when the file is not
+ * valid settings JSON. Once wired, an edit the session makes to a tracked file is hidden too:
+ * docs/MIGRATION-cloud.md section 6 has the way out.
  * Exit 0 on every outcome but a usage error: a broken bootstrap must not block a session.
  */
 
@@ -107,10 +109,16 @@ export function wireRepo(repoDir, hooksDir) {
   if (status !== 0 && status !== 1) return { warn: true, message: `${file}: git ls-files failed (${status}); left alone` };
   const tracked = status === 0;
   let exclude = null;
+  let hidden = false;
   if (tracked) {
-    // 'S' is skip-worktree, set by an earlier run. Anything else with a diff is the session's own edit.
-    const hidden = git(repoDir, 'ls-files', '-v', '--', SETTINGS_REL).stdout?.startsWith('S ');
-    if (!hidden && git(repoDir, 'diff', '--quiet', '--', SETTINGS_REL).status !== 0) {
+    // Sparse checkout clears skip-worktree on any file present on disk, which would un-hide the hooks.
+    if (git(repoDir, 'config', '--bool', 'core.sparseCheckout').stdout?.trim() === 'true') {
+      return { warn: true, message: `${file} is tracked in a sparse checkout; left alone (this session has no context cap)` };
+    }
+    // 'S' is skip-worktree, from an earlier run. Otherwise any difference from HEAD, staged or not
+    // (a deleted file included), is the session's own edit, which skip-worktree would hide.
+    hidden = git(repoDir, 'ls-files', '-v', '--', SETTINGS_REL).stdout?.startsWith('S ') === true;
+    if (hidden ? !existsSync(file) : git(repoDir, 'diff', '--quiet', 'HEAD', '--', SETTINGS_REL).status !== 0) {
       return { warn: true, message: `${file} is tracked and has local changes; left alone (this session has no context cap)` };
     }
   } else {
@@ -143,7 +151,7 @@ export function wireRepo(repoDir, hooksDir) {
       writeFileSync(exclude, next);
     }
   }
-  return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}${tracked ? ' (tracked; skip-worktree)' : ''}` };
+  return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}${tracked && (hidden || merged.changed) ? ' (tracked; skip-worktree)' : ''}` };
 }
 
 if (isMain(import.meta.url)) {

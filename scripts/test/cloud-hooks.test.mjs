@@ -1,10 +1,11 @@
 // node --test scripts/test/cloud-hooks.test.mjs
 // cloud-hooks.mjs wires context-gauge and subagent-budget into a checkout's untracked
-// .claude/settings.json (#473), or a tracked one hidden with skip-worktree (#475): the merge is pure, the CLI is run against throwaway repos.
+// .claude/settings.json (#473), or a tracked one marked skip-worktree (#475): the merge is
+// pure, the CLI is run against throwaway repos.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
@@ -213,6 +214,35 @@ test('a tracked settings.json that is not valid settings is left alone and not h
   assert.equal(res.status, 0);
   assert.match(res.stderr, /WARNING.*left alone/);
   assert.equal(readFileSync(r.settingsPath, 'utf8'), '[]\n');
+  assert.equal(tag(r), 'H');
+});
+
+test('a tracked settings.json staged, deleted, or skip-worktree but absent is left alone', () => {
+  const cases = {
+    staged: (r) => { writeFileSync(r.settingsPath, '{"env":{"MINE":"1"}}\n'); r.git('add', '.claude/settings.json'); },
+    deleted: (r) => unlinkSync(r.settingsPath),
+    absent: (r) => { r.git('update-index', '--skip-worktree', '--', '.claude/settings.json'); unlinkSync(r.settingsPath); },
+  };
+  for (const [name, setup] of Object.entries(cases)) {
+    const r = repo();
+    track(r, '{"enabledPlugins":{}}\n');
+    setup(r);
+    const res = r.run();
+    assert.equal(res.status, 0, name);
+    assert.match(res.stderr, /WARNING.*left alone/, name);
+    if (name !== 'staged') assert.ok(!existsSync(r.settingsPath), `${name}: nothing written`);
+    else assert.equal(readFileSync(r.settingsPath, 'utf8'), '{"env":{"MINE":"1"}}\n');
+  }
+});
+
+test('a sparse checkout is left alone: git clears skip-worktree on files present on disk', () => {
+  const r = repo();
+  track(r, '{"enabledPlugins":{}}\n');
+  r.git('config', 'core.sparseCheckout', 'true');
+  const res = r.run();
+  assert.equal(res.status, 0);
+  assert.match(res.stderr, /WARNING.*sparse.*left alone/);
+  assert.equal(readFileSync(r.settingsPath, 'utf8'), '{"enabledPlugins":{}}\n');
   assert.equal(tag(r), 'H');
 });
 
