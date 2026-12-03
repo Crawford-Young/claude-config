@@ -10,8 +10,8 @@
  * Claude starts, so the hooks bind there. Multi-repo sessions and project threads read no
  * hooks at all; the cloud environment's CLAUDE_CODE_AUTO_COMPACT_WINDOW is their backstop.
  *
- * Merges, never overwrites: every existing key and hook stays, and a hook already wired
- * (same command, any matcher) is not added again. Leaves the file alone, with a warning,
+ * Merges, never overwrites: every existing key and hook stays, a hook already wired (same
+ * command, any matcher) is not added again, and only the three CLOUD_ENV keys are set. Leaves the file alone, with a warning,
  * when git tracks it (an edit would dirty the tree and could get committed) or when it is
  * not valid settings JSON. A file it writes is listed in .git/info/exclude, once.
  * Exit 0 on every outcome but a usage error: a broken bootstrap must not block a session.
@@ -31,21 +31,36 @@ export const WIRING = [
 
 export const SETTINGS_REL = '.claude/settings.json';
 
+/**
+ * Cloud context-gauge bands, set through the settings `env` key (the 2026-12-03 probe showed it
+ * reaches the hook). Wider than the local 150k/200k/250k: a fresh cloud director starts at
+ * 98k-135k (measured 2026-12-03), so local bands leave no working room. Owner ruling 2026-12-03:
+ * "Hand off 250k, stop 300k". Subagent-budget lines stay at their defaults.
+ */
+export const CLOUD_ENV = { CLAUDE_CTX_NUDGE: '200000', CLAUDE_CTX_WARN: '250000', CLAUDE_CTX_BLOCK: '300000' };
+
 /** The command-string form the 2026-12-03 cloud probe ran (a5a6a8e). */
 export const hookCommand = (hooksDir, hook) => `node ${hooksDir}/${hook}.mjs`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * `settings` with the WIRING merged in → { settings, changed }. Pure: the input is not
+ * `settings` with the WIRING and CLOUD_ENV merged in → { settings, changed }. Pure: the input is not
  * mutated. Throws on a shape it cannot merge into, so the caller leaves the file alone.
  */
 export function mergeHooks(settings, hooksDir) {
   if (!isObject(settings)) throw new Error('settings is not a JSON object');
   if (settings.hooks !== undefined && !isObject(settings.hooks)) throw new Error('settings.hooks is not an object');
+  if (settings.env !== undefined && !isObject(settings.env)) throw new Error('settings.env is not an object');
   const out = structuredClone(settings);
   out.hooks ??= {};
+  out.env ??= {};
   let changed = false;
+  for (const [key, value] of Object.entries(CLOUD_ENV)) {
+    if (out.env[key] === value) continue;
+    out.env[key] = value;
+    changed = true;
+  }
   for (const [event, hook] of WIRING) {
     const groups = out.hooks[event] ?? [];
     if (!Array.isArray(groups) || !groups.every((g) => isObject(g) && Array.isArray(g.hooks))) {

@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
-import { addExcludeLine, hookCommand, mergeHooks, WIRING } from '../cloud-hooks.mjs';
+import { addExcludeLine, CLOUD_ENV, hookCommand, mergeHooks, WIRING } from '../cloud-hooks.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cloud-hooks.mjs', import.meta.url));
 const HOOKS = '/srv/claude-config/hooks';
@@ -25,6 +25,23 @@ test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget
     ['PreToolUse', 'subagent-budget'],
   ]);
   assert.equal(hookCommand(HOOKS, 'context-gauge'), gauge);
+});
+
+test('cloud bands: note 200k, handoff 250k, block 300k, as env strings', () => {
+  assert.deepEqual(CLOUD_ENV, { CLAUDE_CTX_NUDGE: '200000', CLAUDE_CTX_WARN: '250000', CLAUDE_CTX_BLOCK: '300000' });
+});
+
+test('an empty settings object gets the cloud bands in env', () => {
+  assert.deepEqual(mergeHooks({}, HOOKS).settings.env, CLOUD_ENV);
+});
+
+test('env keys of its own are reset to the cloud bands, others are kept', () => {
+  const input = { env: { FOO: '1', CLAUDE_CTX_BLOCK: '120000' }, hooks: {} };
+  for (const [event, hook] of WIRING) input.hooks[event] = [{ hooks: [{ type: 'command', command: hookCommand(HOOKS, hook) }] }];
+  const { settings, changed } = mergeHooks(input, HOOKS);
+  assert.equal(changed, true);
+  assert.deepEqual(settings.env, { FOO: '1', ...CLOUD_ENV });
+  assert.equal(input.env.CLAUDE_CTX_BLOCK, '120000');
 });
 
 test('an empty settings object gets all three hooks, no matcher', () => {
@@ -47,7 +64,7 @@ test('every existing key and hook is kept, and the input is not mutated', () => 
   const before = structuredClone(input);
   const { settings } = mergeHooks(input, HOOKS);
   assert.deepEqual(input, before);
-  assert.deepEqual(settings.env, { FOO: '1' });
+  assert.deepEqual(settings.env, { FOO: '1', ...CLOUD_ENV });
   assert.deepEqual(settings.permissions, { allow: ['Bash(ls)'] });
   assert.deepEqual(settings.hooks.Stop, [{ hooks: [mine] }]);
   assert.deepEqual(commands(settings, 'PreToolUse'), ['node lint.mjs', budget]);
@@ -67,7 +84,7 @@ test('a hook already wired inside another group, any matcher, is not added again
 });
 
 test('settings it cannot merge into are refused, not overwritten', () => {
-  for (const bad of [null, [], 'x', { hooks: [] }, { hooks: { PreToolUse: {} } }, { hooks: { PreToolUse: [{ hooks: 'x' }] } }]) {
+  for (const bad of [null, [], 'x', { env: [] }, { env: 'x' }, { hooks: [] }, { hooks: { PreToolUse: {} } }, { hooks: { PreToolUse: [{ hooks: 'x' }] } }]) {
     assert.throws(() => mergeHooks(bad, HOOKS), /settings/, JSON.stringify(bad));
   }
 });
@@ -100,6 +117,7 @@ test('an untracked settings.json is written and excluded, and a rerun changes no
   const settings = JSON.parse(readFileSync(r.settingsPath, 'utf8'));
   assert.deepEqual(commands(settings, 'UserPromptSubmit'), [gauge]);
   assert.deepEqual(commands(settings, 'PreToolUse'), [budget]);
+  assert.deepEqual(settings.env, CLOUD_ENV);
   const written = readFileSync(r.settingsPath, 'utf8');
   const excluded = r.exclude();
   assert.equal(excluded.split('\n').filter((l) => l === '.claude/settings.json').length, 1);
@@ -117,7 +135,7 @@ test('an existing untracked settings.json keeps its keys', () => {
   writeFileSync(r.settingsPath, JSON.stringify({ env: { A: '1' } }));
   assert.equal(r.run().status, 0);
   const settings = JSON.parse(readFileSync(r.settingsPath, 'utf8'));
-  assert.deepEqual(settings.env, { A: '1' });
+  assert.deepEqual(settings.env, { A: '1', ...CLOUD_ENV });
   assert.deepEqual(commands(settings, 'PostToolUse'), [gauge]);
 });
 

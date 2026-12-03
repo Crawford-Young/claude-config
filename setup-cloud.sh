@@ -13,7 +13,8 @@
 #      for any cwd under <root>.
 #   4. Toolchains the attached repos need: just, Godot (games), Git LFS objects.
 #   5. context-gauge and subagent-budget wired into each checkout's untracked, excluded
-#      .claude/settings.json (scripts/cloud-hooks.mjs, #473): a single-repo session reads it.
+#      .claude/settings.json, with the cloud bands 200k/250k/300k in its env
+#      (scripts/cloud-hooks.mjs, #473): a single-repo session reads it.
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4 (tests).

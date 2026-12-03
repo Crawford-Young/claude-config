@@ -56,7 +56,7 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 | One director, agents spawn agents (depth 5) | One company director, one repo-director session per repo, in-session workers under each (`skills/agent-factory/cloud-company.md`). Subagent depth is 1; session nesting limit is 8 | Platform limit; user ruling 2026-12-02 |
 | Continuation = pasted prompt into a fresh window | Same prompt, as the first message of a new cloud session | Unchanged in substance |
 | `/rename`, statusline, WinRT toast | Session title in the app, no statusline, phone push notifications | Platform |
-| Hooks enforce the must-hold rules | No harness hook runs (section 6) | Not ported yet |
+| Hooks enforce the must-hold rules | `context-gauge` and `subagent-budget` run in single-repo sessions, at wider cloud bands; no other harness hook runs (section 6) | A session reads only its repo's `.claude/settings.json`; the rest are not ported yet |
 | `.env.local` with real credentials | None; placeholder env only (decision 6) | Environment variables are stored in plain text |
 | Scheduled local tasks | Cloud scheduled tasks (the daily tech update already is one) | — |
 
@@ -85,24 +85,28 @@ These depend on the terminal CLI or the machine itself. Each needs a call, not a
 - **Hands-on passes stay on hardware:** Tauri windows, the 2560x720 Edge display, phone builds, Blender authoring, 3D feel rides, `clip-edit` on local VODs. Remote Control can attach a machine folder to a cloud session for these.
 - **`aderant/coe-skills`** is another org's repo and is not attached to the cloud GitHub scope.
 
-## 6. Hooks (phase 2, not built)
+## 6. Hooks (phase 2, partly built)
 
-No harness hook runs in cloud. The rules they enforce are prose in `workspace/cloud/CLAUDE.md` until ported.
+Only `context-gauge` and `subagent-budget` run in cloud. The rules the other hooks enforce are prose in `workspace/cloud/CLAUDE.md` until ported.
 
 | Hook | Cloud fate |
 |---|---|
 | `bash-guard` | Needs a cloud mode: branch push free, PR create and merge recognised as `gh api .../pulls` and `.../merge` writes, approval read from a cloud transcript (record shape unverified). `git add -A` and `.env` rules port as they are |
-| `context-gauge`, `subagent-budget` | Likely port as they are; transcript paths need checking |
+| `context-gauge`, `subagent-budget` | Ported (#473). `setup-cloud.sh` step 5 runs `scripts/cloud-hooks.mjs` per checkout, which merges both hooks and the cloud bands into an untracked `<repo>/.claude/settings.json` listed in `.git/info/exclude`. Single-repo sessions only; a repo that tracks its own `settings.json` is skipped. Multi-repo sessions and project threads read no hooks and rely on the env cap below |
 | `agent-model-guard`, `fable-clearance-grant`, `pre/post-model-switch` | The model is picked in the app per session; the `FABLE OK` gate has no switch event to hook (decision 3) |
 | `session-start` | Index now comes from the generated `CLAUDE.md`; the in-progress issue list needs `gh api search/issues` |
 | `agent-name-guard`, `active-repo`, `browser-gate`, `notification-toast`, strate receiver | Drop: no tree, no statusline, no local Chrome, no toast, no strate |
 
-Wiring would be a `~/.claude/settings.json` written by `setup-cloud.sh`. Unverified that a cloud session reads one.
+**Wiring, verified 2026-12-03.** A cloud session reads no `~/.claude/settings.json` or `.claude/settings.local.json`; a single-repo session reads its repo's `.claude/settings.json`, a multi-repo session only its `enabledPlugins`, and a project thread no hooks (code.claude.com/docs/en/settings.md, settings in cloud sessions). A probe session (throwaway branch `claude/probe-473-cloud-hooks`, a5a6a8e) ran the untracked file's hooks with `git status` clean: PreToolUse and PostToolUse on every tool, UserPromptSubmit on a `task-notification` spawn prompt, and a settings `env` override reached the hook. A cross-session `send_message` at ~254k was blocked by UserPromptSubmit (probe bands lowered to 120k), so notification and cross-session turns are covered and no Stop-hook fallback is needed. Transcripts sit at `~/.claude/projects/<cwd-slug>/<session>.jsonl` with the local `message.usage` and `isSidechain` shape, so `contextTokens` is unchanged.
+
+**Cloud bands.** Note at 200k, checkpoint and handoff at 250k, block at 300k (owner ruling 2026-12-03: "Hand off 250k, stop 300k"), set through the settings `env` (`CLAUDE_CTX_NUDGE`/`_WARN`/`_BLOCK`); local stays 150k/200k/250k, and the subagent-budget lines are unchanged. Why wider: a fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03: about 65k of platform prompt and tool definitions, the rest repo instructions).
+
+**Env cap** (verified: 2026-12). The owner sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` on the cloud environment (Settings → environment → Environment variables; code.claude.com/docs/en/env-vars.md). The launcher already sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=80`, and the CLI's effective window is the set window minus ~20k (observed: 1M → 980k), so auto-compact lands near 300k: a backstop at the block line for the sessions the hooks don't reach. A file can't carry it: `~/.claude/settings.json` is not read, and a repo settings `env` covers single-repo sessions only.
 
 ## 7. Decisions
 
 1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02. Push is free, routine PRs merge unasked, held classes (design, data model, new dependency or public API, auth/payments/secrets, beyond Done-when) wait for the user. Open under it: are the three classes past design and data model the right list.
-3. **Hooks.** Port `bash-guard` (cloud mode) and `context-gauge` first, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
+3. **Hooks.** `context-gauge` and `subagent-budget` are ported (section 6). Port `bash-guard` (cloud mode) next, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
 4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
 5. **Claude usage card.** Retire it, or keep it and accept zeros.
 6. **Live-data work.** How a cloud session reaches Neon or Atlas: a per-session Neon branch via an API key saved as a network secret, or that work stays on the machine.
