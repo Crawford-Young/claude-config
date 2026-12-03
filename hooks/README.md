@@ -272,6 +272,17 @@ run through `bash -c` (wiring in `statusline/README.md`).
 Keep the settings `deny` rules for `git add -A` forms — the two layers
 (deny rule + guard regex) deliberately overlap; change both or neither.
 
+### Cloud wiring
+
+A cloud session reads no `~/.claude/settings.json`, only a single-repo session's own
+`<repo>/.claude/settings.json` (#473). `setup-cloud.sh` step 5 runs
+`scripts/cloud-hooks.mjs`, which merges context-gauge (UserPromptSubmit, PostToolUse) and
+subagent-budget (PreToolUse) into that file, untracked and listed in `.git/info/exclude`,
+in command-string form, plus an `env` block with the cloud bands: `CLAUDE_CTX_NUDGE`
+200000, `_WARN` 250000, `_BLOCK` 300000. A repo that tracks its own `settings.json` is
+skipped; multi-repo sessions and project threads run no hooks and rely on the environment's
+auto-compact cap (`docs/MIGRATION-cloud.md` section 6).
+
 ## autoMode.environment
 
 The auto-mode classifier reads `autoMode.environment` in `~/.claude/settings.json`.
@@ -303,7 +314,8 @@ The bands are **absolute tokens**, independent of the window: **150k** nudge
 (stop at the next green commit), **200k** warn (checkpoint: commit with the
 resume block, comment blockers on the issue, then run the continuation skill),
 **250k** block (UserPromptSubmit exit 2). Per-band overrides: `CLAUDE_CTX_NUDGE`
-/ `CLAUDE_CTX_WARN` / `CLAUDE_CTX_BLOCK`.
+/ `CLAUDE_CTX_WARN` / `CLAUDE_CTX_BLOCK`. Cloud sessions set 200k / 250k / 300k
+through them (Cloud wiring above).
 
 Measured 2026-11-13 (`node scripts/budget-replay.mjs`, 253 main-session windows): 193 passed 150k, 106 passed 200k, 33 passed 250k; clearing at each cap would have saved $14.48 / $14.08 / $22.70 of the $700.33 / $365.50 / $177.23 paid above them, before the cost of a continuation, so the bands were kept as a quality guard, not a cost one (user decision 2026-11-13, #381).
 

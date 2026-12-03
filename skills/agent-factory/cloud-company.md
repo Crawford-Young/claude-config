@@ -23,10 +23,11 @@ The company director writes no code and reads no diffs. Its two jobs are to dele
   Ledger: <lines that touch this repo, or none>.
   Ticket notes: <only what the issue doesn't say>.
   ```
-- **Wait, don't poll.** A repo director messages you on the five events below and nothing else; a failed child arrives as a `<child-session-event>`. Check a silent one with `get_session` (`status_bucket`), not by reading its transcript.
+- **Wait, don't poll.** A repo director messages you on the six events below and nothing else; a failed child arrives as a `<child-session-event>`. Check a silent one with `get_session` (`status_bucket`, and its size at `external_metadata.context_usage.used_tokens`), not by reading its transcript.
 - **Ledger.** One line per event that outlives its repo: a merge, a release (`@crawfordyoung/ui 0.37.0`), a breaking change, a security advisory, a block. Keep it as comments on one batch issue in claude-config, so a fresh director resumes from it.
 - **Roster** (strate#178, user ruling 2026-12-03: "Roster on GitHub"). Keep ONE roster comment on the private roster issue, `Crawford-Young/docs#5`, never on the ledger: claude-config is public and a session title can name private work. Its first line is the marker `<!-- strate-roster -->`, the marker strate searches for, followed by exactly one fenced `json` block: `{"schema": 1, "written_at": "<ISO UTC>", "sessions": [{"id", "parent_id", "title", "status_bucket", "model", "tags", "updated_at", "url"}]}`. Create it once with POST (`repos/Crawford-Young/docs/issues/5/comments`); on resume find it by the marker; rewrite it in place (`gh api -X PATCH repos/Crawford-Young/docs/issues/comments/<id>`) whenever a director is spawned, reports, is archived, or a `<child-session-event>` arrives. Rows: yourself first (`parent_id: null`, from `get_session`), then every session you spawned (tag `company`) from `list_sessions` with `children: true`, plus any child a repo director names in a report, under that director's id. An archived session keeps its row with its final `status_bucket`. `status_bucket` is one of `working|blocked|review_ready|completed|failed` (the API value, lowercased, prefix dropped); `model` is `session_context.model`, else `configured_model`; `url` is `https://claude.ai/code/<id>`. strate reads this to draw the cloud company, so never change the shape without bumping `schema`.
 - **Relay.** Forward a ledger line to a repo director only when it changes what that repo should do: a consumer of a released library, a pinned `strate-core` rev, a sibling with the same vulnerable dependency, a harness rule that just merged. One line, with the link. Everything else stays in the ledger, where any director can read it.
+- **Replace** a director that reports `HANDOFF`: spawn a new one as above, its brief the handoff comment URL in place of the ticket notes, then archive the old session and update the roster.
 - **Close** by auditing from GitHub (PR and issue state), never from reports, then one line per repo to the user.
 
 ## What reaches the user
@@ -62,5 +63,18 @@ Every PR number shown to the user is a link: `[strate#63](https://github.com/Cra
   - `REVIEW <repo>#<pr> <url> <class>: <why, one line>` plus the preview URL
   - `NEEDS_CONTEXT <repo>#<issue>: <question, with the options>`
   - `BLOCKED <repo>#<issue>: <what, and who can clear it>`
+  - `HANDOFF <repo>#<issue> <comment url>` at the 250k checkpoint (below)
   - `IDLE` when every assigned issue is closed or held
 - Post review verdicts and anything unfinished to the issue before ending, because the container doesn't outlive the session.
+
+## Context and handoff
+
+A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03: about 65k of platform prompt and tool definitions, the rest repo instructions), so cloud bands sit above the local 150k/200k/250k (owner ruling 2026-12-03: "Hand off 250k, stop 300k"). `setup-cloud.sh` sets them in a single-repo session's `.claude/settings.json`, where `context-gauge` enforces them:
+
+- **200k:** a note. Finish the step in hand at its next green commit.
+- **250k:** checkpoint. Commit with the resume block, post the handoff comment, and send `HANDOFF` to the company director, which spawns your replacement.
+- **300k:** the gauge blocks the next prompt. Never work past it, and never type `CONTEXT OK` to get past it.
+
+The **handoff** is one issue comment on the ticket in hand, at most 60 lines. Its first line is `<!-- director-handoff -->`. It holds pointers, not restatements: links to the open PRs, issues and last commit (whose body carries `Next:`), the child sessions still running, one `Next:` line, and any blocker with who can clear it. The replacement reads it and the links, then carries on.
+
+Multi-repo sessions and project threads run no hooks. For them the backstop is `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` on the cloud environment, which auto-compacts near 300k (`docs/MIGRATION-cloud.md` section 6).
