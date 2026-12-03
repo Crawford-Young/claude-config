@@ -12,9 +12,12 @@
  *
  * Merges, never overwrites: every existing key and hook stays, a hook already wired (same
  * command, quoted or not, any matcher) is not added again, and only the CLOUD_ENV keys are
- * set. Leaves the file alone, with a warning, when the directory is not a git work tree, when
- * git tracks the file (an edit would dirty the tree and could get committed) or when it is
- * not valid settings JSON. A file it writes is listed in .git/info/exclude, once.
+ * set. An untracked file it writes is listed in .git/info/exclude, once. A tracked file (#475:
+ * metroduel tracks its enabledPlugins) is merged in the working copy and marked skip-worktree,
+ * so its own keys still apply, `git status` stays clean and no commit or push carries the hooks;
+ * nothing is written to the repo's history. Leaves the file alone, with a warning, when the
+ * directory is not a git work tree, when a tracked file has local edits (skip-worktree would hide
+ * them) or when it is not valid settings JSON.
  * Exit 0 on every outcome but a usage error: a broken bootstrap must not block a session.
  */
 
@@ -100,14 +103,23 @@ export function wireRepo(repoDir, hooksDir) {
     return { warn: true, message: `${repoDir} is not a git work tree; left alone` };
   }
   // Exit 1 alone means untracked: 0 is tracked, anything else is a git failure.
-  const tracked = git(repoDir, 'ls-files', '--error-unmatch', SETTINGS_REL).status;
-  if (tracked === 0) return { warn: true, message: `${file} is tracked; left alone (this session has no context cap)` };
-  if (tracked !== 1) return { warn: true, message: `${file}: git ls-files failed (${tracked}); left alone` };
-  // Resolved before any write: a file that can't be excluded would show up as untracked.
-  const exPath = git(repoDir, 'rev-parse', '--git-path', 'info/exclude');
-  const rel = exPath.status === 0 ? exPath.stdout.trim() : '';
-  if (!rel) return { warn: true, message: `${file}: no info/exclude path; left alone` };
-  const exclude = isAbsolute(rel) ? rel : join(repoDir, rel);
+  const status = git(repoDir, 'ls-files', '--error-unmatch', SETTINGS_REL).status;
+  if (status !== 0 && status !== 1) return { warn: true, message: `${file}: git ls-files failed (${status}); left alone` };
+  const tracked = status === 0;
+  let exclude = null;
+  if (tracked) {
+    // 'S' is skip-worktree, set by an earlier run. Anything else with a diff is the session's own edit.
+    const hidden = git(repoDir, 'ls-files', '-v', '--', SETTINGS_REL).stdout?.startsWith('S ');
+    if (!hidden && git(repoDir, 'diff', '--quiet', '--', SETTINGS_REL).status !== 0) {
+      return { warn: true, message: `${file} is tracked and has local changes; left alone (this session has no context cap)` };
+    }
+  } else {
+    // Resolved before any write: a file that can't be excluded would show up as untracked.
+    const exPath = git(repoDir, 'rev-parse', '--git-path', 'info/exclude');
+    const rel = exPath.status === 0 ? exPath.stdout.trim() : '';
+    if (!rel) return { warn: true, message: `${file}: no info/exclude path; left alone` };
+    exclude = isAbsolute(rel) ? rel : join(repoDir, rel);
+  }
   let current = {};
   let merged;
   try {
@@ -116,16 +128,22 @@ export function wireRepo(repoDir, hooksDir) {
   } catch (e) {
     return { warn: true, message: `${file}: ${e.message}; left alone` };
   }
+  // Hidden before the write, so a failed write leaves an unchanged file, never a dirty tree.
+  if (tracked && merged.changed && git(repoDir, 'update-index', '--skip-worktree', '--', SETTINGS_REL).status !== 0) {
+    return { warn: true, message: `${file}: git update-index --skip-worktree failed; left alone` };
+  }
   if (merged.changed) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `${JSON.stringify(merged.settings, null, 2)}\n`);
   }
-  const next = addExcludeLine(existsSync(exclude) ? readFileSync(exclude, 'utf8') : '', SETTINGS_REL);
-  if (next !== null) {
-    mkdirSync(dirname(exclude), { recursive: true });
-    writeFileSync(exclude, next);
+  if (exclude) {
+    const next = addExcludeLine(existsSync(exclude) ? readFileSync(exclude, 'utf8') : '', SETTINGS_REL);
+    if (next !== null) {
+      mkdirSync(dirname(exclude), { recursive: true });
+      writeFileSync(exclude, next);
+    }
   }
-  return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}` };
+  return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}${tracked ? ' (tracked; skip-worktree)' : ''}` };
 }
 
 if (isMain(import.meta.url)) {

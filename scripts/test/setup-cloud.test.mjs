@@ -76,7 +76,7 @@ test('a hand-written CLAUDE.md at the root is left alone', { skip }, () => {
   assert.match(r.stderr, /left alone/);
 });
 
-test('each git checkout gets the hooks in an excluded settings.json; a tracked one is left alone', { skip }, () => {
+test('each git checkout gets the hooks: an untracked settings.json excluded, a tracked one skip-worktree', { skip }, () => {
   const s = sandbox({ site: 'package.json', game: 'project.godot' });
   const git = (name, ...args) => spawnSync('git', ['-C', join(s.root, name), ...args], { encoding: 'utf8' });
   for (const name of ['site', 'game']) {
@@ -101,8 +101,12 @@ test('each git checkout gets the hooks in an excluded settings.json; a tracked o
   const exclude = () => readFileSync(join(s.root, 'site', '.git', 'info', 'exclude'), 'utf8');
   assert.equal(exclude().split('\n').filter((l) => l === '.claude/settings.json').length, 1);
   assert.equal(git('site', 'status', '--porcelain', '--untracked-files=all', '.claude').stdout, '');
-  assert.equal(readFileSync(join(s.root, 'game', '.claude', 'settings.json'), 'utf8'), '{}\n');
-  assert.match(r.stderr, /tracked; left alone/);
+  const game = JSON.parse(readFileSync(join(s.root, 'game', '.claude', 'settings.json'), 'utf8'));
+  assert.deepEqual(game.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: gauge }] }]);
+  assert.equal(game.env.CLAUDE_CTX_BLOCK, '300000');
+  assert.equal(git('game', 'status', '--porcelain', '--untracked-files=all', '.claude').stdout, '');
+  assert.equal(git('game', 'show', 'HEAD:.claude/settings.json').stdout, '{}\n');
+  assert.doesNotMatch(r.stderr, /cloud-hooks/);
 
   const written = readFileSync(settingsPath, 'utf8');
   const excluded = exclude();
