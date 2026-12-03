@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execHarness, raceHarness, tempDir } from './_spawn.mjs';
-import { mkdirSync, readdirSync, utimesSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -59,6 +59,13 @@ test('sidechain lines are skipped — a subagent context is not the session cont
   // as the final line, and the gauge reads ~8k for a session sitting at 213k.
   const t = [line(usage(2, 212_226, 1_259)), line(usage(1, 8_000), { isSidechain: true })].join('\n');
   assert.equal(contextTokens(t), 213_487);
+});
+
+test('a real cloud transcript reads the last main-chain usage (#473)', () => {
+  // Scrubbed from a 2026-12-03 cloud session: a task-notification turn, two main-chain
+  // assistant lines, then a later, smaller sidechain line that must be skipped.
+  const t = readFileSync(fileURLToPath(new URL('./fixtures/cloud-transcript.jsonl', import.meta.url)), 'utf8');
+  assert.equal(contextTokens(t), 4 + 137_029 + 2_505);
 });
 
 test('lines without usage, and a half-line from a tail read, are tolerated', () => {

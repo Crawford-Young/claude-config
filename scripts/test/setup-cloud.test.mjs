@@ -1,6 +1,7 @@
 // node --test scripts/test/setup-cloud.test.mjs
 // setup-cloud.sh against a throwaway checkout root and HOME: the ~/code link, the generated
-// CLAUDE.md (domains by marker file) and idempotence. Toolchain installs are skipped.
+// CLAUDE.md (domains by marker file), the hook wiring per checkout and idempotence. Toolchain
+// installs are skipped.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -20,7 +21,7 @@ function sandbox(siblings) {
   const repo = join(root, 'claude-config');
   mkdirSync(repo, { recursive: true });
   mkdirSync(home);
-  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules']) {
+  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs']) {
     cpSync(join(SRC, item), join(repo, item), { recursive: true });
   }
   for (const [name, marker] of Object.entries(siblings)) {
@@ -73,4 +74,38 @@ test('a hand-written CLAUDE.md at the root is left alone', { skip }, () => {
   assert.equal(r.status, 0);
   assert.equal(readFileSync(join(s.root, 'CLAUDE.md'), 'utf8'), 'mine\n');
   assert.match(r.stderr, /left alone/);
+});
+
+test('each git checkout gets the hooks in an excluded settings.json; a tracked one is left alone', { skip }, () => {
+  const s = sandbox({ site: 'package.json', game: 'project.godot' });
+  const git = (name, ...args) => spawnSync('git', ['-C', join(s.root, name), ...args], { encoding: 'utf8' });
+  for (const name of ['site', 'game']) {
+    git(name, 'init', '-q');
+    git(name, 'config', 'user.email', 't@example.invalid');
+    git(name, 'config', 'user.name', 't');
+  }
+  mkdirSync(join(s.root, 'game', '.claude'));
+  writeFileSync(join(s.root, 'game', '.claude', 'settings.json'), '{}\n');
+  git('game', 'add', '.claude/settings.json');
+  git('game', 'commit', '-qm', 'settings');
+
+  const r = s.run();
+  assert.equal(r.status, 0, r.stderr);
+  const settingsPath = join(s.root, 'site', '.claude', 'settings.json');
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  const gauge = `node ${join(s.repo, 'hooks')}/context-gauge.mjs`;
+  assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: gauge }] }]);
+  assert.deepEqual(settings.hooks.PostToolUse, [{ hooks: [{ type: 'command', command: gauge }] }]);
+  assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, `node ${join(s.repo, 'hooks')}/subagent-budget.mjs`);
+  const exclude = () => readFileSync(join(s.root, 'site', '.git', 'info', 'exclude'), 'utf8');
+  assert.equal(exclude().split('\n').filter((l) => l === '.claude/settings.json').length, 1);
+  assert.equal(git('site', 'status', '--porcelain', '--untracked-files=all', '.claude').stdout, '');
+  assert.equal(readFileSync(join(s.root, 'game', '.claude', 'settings.json'), 'utf8'), '{}\n');
+  assert.match(r.stderr, /tracked; left alone/);
+
+  const written = readFileSync(settingsPath, 'utf8');
+  const excluded = exclude();
+  assert.equal(s.run().status, 0);
+  assert.equal(readFileSync(settingsPath, 'utf8'), written);
+  assert.equal(exclude(), excluded);
 });

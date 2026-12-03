@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+/**
+ * cloud-hooks.mjs — wires context-gauge and subagent-budget into a cloud checkout (#473).
+ *
+ *   node scripts/cloud-hooks.mjs <repoDir> <hooksDir>
+ *
+ * Why this file: a cloud session reads no ~/.claude/settings.json; a single-repo session
+ * reads the repo's own .claude/settings.json (code.claude.com/docs/en/settings.md, settings
+ * in cloud sessions, verified: 2026-12). setup-cloud.sh calls this for each checkout before
+ * Claude starts, so the hooks bind there. Multi-repo sessions and project threads read no
+ * hooks at all; the cloud environment's CLAUDE_CODE_AUTO_COMPACT_WINDOW is their backstop.
+ *
+ * Merges, never overwrites: every existing key and hook stays, and a hook already wired
+ * (same command, any matcher) is not added again. Leaves the file alone, with a warning,
+ * when git tracks it (an edit would dirty the tree and could get committed) or when it is
+ * not valid settings JSON. A file it writes is listed in .git/info/exclude, once.
+ * Exit 0 on every outcome but a usage error: a broken bootstrap must not block a session.
+ */
+
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
+import { isMain } from './lib.mjs';
+
+/** [event, hook] pairs; no matcher, so every tool call and every turn is seen. */
+export const WIRING = [
+  ['UserPromptSubmit', 'context-gauge'],
+  ['PostToolUse', 'context-gauge'],
+  ['PreToolUse', 'subagent-budget'],
+];
+
+export const SETTINGS_REL = '.claude/settings.json';
+
+/** The command-string form the 2026-12-03 cloud probe ran (a5a6a8e). */
+export const hookCommand = (hooksDir, hook) => `node ${hooksDir}/${hook}.mjs`;
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * `settings` with the WIRING merged in → { settings, changed }. Pure: the input is not
+ * mutated. Throws on a shape it cannot merge into, so the caller leaves the file alone.
+ */
+export function mergeHooks(settings, hooksDir) {
+  if (!isObject(settings)) throw new Error('settings is not a JSON object');
+  if (settings.hooks !== undefined && !isObject(settings.hooks)) throw new Error('settings.hooks is not an object');
+  const out = structuredClone(settings);
+  out.hooks ??= {};
+  let changed = false;
+  for (const [event, hook] of WIRING) {
+    const groups = out.hooks[event] ?? [];
+    if (!Array.isArray(groups) || !groups.every((g) => isObject(g) && Array.isArray(g.hooks))) {
+      throw new Error(`settings.hooks.${event} is not a list of hook groups`);
+    }
+    const command = hookCommand(hooksDir, hook);
+    if (groups.some((g) => g.hooks.some((h) => h?.command === command))) continue;
+    out.hooks[event] = [...groups, { hooks: [{ type: 'command', command }] }];
+    changed = true;
+  }
+  return { settings: out, changed };
+}
+
+/** `text` of an exclude file with `line` appended → the new text, or null when it is already there. */
+export function addExcludeLine(text, line) {
+  if (text.split(/\r?\n/).includes(line)) return null;
+  return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`;
+}
+
+const git = (repoDir, ...args) => spawnSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' });
+
+/** Wire one checkout → a one-line outcome; `warn` is true when it left the file alone. */
+export function wireRepo(repoDir, hooksDir) {
+  const file = join(repoDir, SETTINGS_REL);
+  if (git(repoDir, 'ls-files', '--error-unmatch', SETTINGS_REL).status === 0) {
+    return { warn: true, message: `${file} is tracked; left alone (the env cap is the backstop)` };
+  }
+  let current = {};
+  let merged;
+  try {
+    if (existsSync(file)) current = JSON.parse(readFileSync(file, 'utf8'));
+    merged = mergeHooks(current, hooksDir);
+  } catch (e) {
+    return { warn: true, message: `${file}: ${e.message}; left alone` };
+  }
+  if (merged.changed) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(merged.settings, null, 2)}\n`);
+  }
+  const rel = git(repoDir, 'rev-parse', '--git-path', 'info/exclude').stdout?.trim();
+  if (rel) {
+    const exclude = isAbsolute(rel) ? rel : join(repoDir, rel);
+    const next = addExcludeLine(existsSync(exclude) ? readFileSync(exclude, 'utf8') : '', SETTINGS_REL);
+    if (next !== null) {
+      mkdirSync(dirname(exclude), { recursive: true });
+      writeFileSync(exclude, next);
+    }
+  }
+  return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}` };
+}
+
+if (isMain(import.meta.url)) {
+  const [repoDir, hooksDir] = process.argv.slice(2);
+  if (!repoDir || !hooksDir) {
+    console.error('usage: node scripts/cloud-hooks.mjs <repoDir> <hooksDir>');
+    process.exit(2);
+  }
+  try {
+    const { warn, message } = wireRepo(repoDir, hooksDir);
+    (warn ? console.error : console.log)(`cloud-hooks: ${warn ? 'WARNING: ' : ''}${message}`);
+  } catch (e) {
+    console.error(`cloud-hooks: WARNING: ${repoDir}: ${e.message}`);
+  }
+}
