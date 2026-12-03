@@ -1,6 +1,6 @@
 // node --test scripts/test/cloud-hooks.test.mjs
 // cloud-hooks.mjs wires context-gauge and subagent-budget into a checkout's untracked
-// .claude/settings.json (#473): the merge is pure, the CLI is run against throwaway repos.
+// .claude/settings.json (#473), or a tracked one hidden with skip-worktree (#475): the merge is pure, the CLI is run against throwaway repos.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -156,17 +156,64 @@ test('an existing untracked settings.json keeps its keys', () => {
   assert.deepEqual(commands(settings, 'PostToolUse'), [gauge]);
 });
 
-test('a tracked settings.json is left alone, with a warning and exit 0', () => {
-  const r = repo();
+/** Commit `text` as .claude/settings.json in `r`, as a repo that tracks its own settings does. */
+function track(r, text) {
   mkdirSync(join(r.dir, '.claude'));
-  writeFileSync(r.settingsPath, '{"env":{}}\n');
+  writeFileSync(r.settingsPath, text);
   r.git('add', '.claude/settings.json');
   r.git('commit', '-qm', 'settings');
+}
+
+/** The ls-files -v tag of the settings file: 'S' is skip-worktree, 'H' a plain tracked file. */
+const tag = (r) => r.git('ls-files', '-v', '--', '.claude/settings.json').stdout.slice(0, 1);
+
+test('a tracked settings.json gets the hooks merged in its working copy, hidden from git (#475)', () => {
+  const r = repo();
+  const committed = '{"enabledPlugins":{"x@y":true}}\n';
+  track(r, committed);
+  const first = r.run();
+  assert.equal(first.status, 0, first.stderr);
+  const settings = JSON.parse(readFileSync(r.settingsPath, 'utf8'));
+  assert.deepEqual(settings.enabledPlugins, { 'x@y': true });
+  assert.deepEqual(settings.env, CLOUD_ENV);
+  assert.deepEqual(commands(settings, 'UserPromptSubmit'), [gauge]);
+  assert.deepEqual(commands(settings, 'PostToolUse'), [gauge]);
+  assert.deepEqual(commands(settings, 'PreToolUse'), [budget]);
+  assert.equal(tag(r), 'S');
+  assert.equal(r.git('status', '--porcelain').stdout, '');
+  assert.equal(r.git('show', 'HEAD:.claude/settings.json').stdout, committed);
+  assert.ok(!r.exclude().includes('.claude/settings.json'), 'a tracked path needs no exclude line');
+
+  // A commit of everything still leaves the committed file as it was.
+  r.git('commit', '-qam', 'all');
+  assert.equal(r.git('show', 'HEAD:.claude/settings.json').stdout, committed);
+
+  const written = readFileSync(r.settingsPath, 'utf8');
+  const again = r.run();
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(readFileSync(r.settingsPath, 'utf8'), written);
+  assert.equal(r.git('status', '--porcelain').stdout, '');
+});
+
+test('a tracked settings.json with local edits is left alone, with a warning and exit 0', () => {
+  const r = repo();
+  track(r, '{"env":{}}\n');
+  writeFileSync(r.settingsPath, '{"env":{"MINE":"1"}}\n');
   const res = r.run();
   assert.equal(res.status, 0);
-  assert.match(res.stderr, /tracked/);
-  assert.equal(readFileSync(r.settingsPath, 'utf8'), '{"env":{}}\n');
-  assert.ok(!r.exclude().includes('.claude/settings.json'));
+  assert.match(res.stderr, /WARNING.*local changes.*left alone/);
+  assert.equal(readFileSync(r.settingsPath, 'utf8'), '{"env":{"MINE":"1"}}\n');
+  assert.equal(tag(r), 'H');
+});
+
+test('a tracked settings.json that is not valid settings is left alone and not hidden', () => {
+  const r = repo();
+  track(r, '[]\n');
+  const res = r.run();
+  assert.equal(res.status, 0);
+  assert.match(res.stderr, /WARNING.*left alone/);
+  assert.equal(readFileSync(r.settingsPath, 'utf8'), '[]\n');
+  assert.equal(tag(r), 'H');
 });
 
 test('malformed JSON is left alone, with a warning and exit 0', () => {
