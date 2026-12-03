@@ -611,6 +611,18 @@
    "summary": "Prints an agent's bare name, <role>_<kind>_<target> (session-name.mjs <role> <kind> <target…>), built by lib's agentName so no doc restates the grammar (#175, #360)."
   },
   {
+   "id": "script:cloud-hooks",
+   "kind": "script",
+   "label": "cloud-hooks.mjs",
+   "file": "scripts/cloud-hooks.mjs",
+   "summary": "Called by setup-cloud.sh per checkout (#473): merges context-gauge (UserPromptSubmit, PostToolUse) and subagent-budget (PreToolUse) into the checkout's untracked .claude/settings.json, the only settings file a single-repo cloud session reads, and lists it in .git/info/exclude.",
+   "rules": [
+    "Merges, never overwrites; a rerun adds nothing",
+    "A tracked or malformed settings.json is left alone with a warning",
+    "Multi-repo sessions and project threads read no hooks; CLAUDE_CODE_AUTO_COMPACT_WINDOW on the environment is their backstop"
+   ]
+  },
+  {
    "id": "store:docs-repo",
    "kind": "store",
    "label": "~/code/docs",
@@ -1637,6 +1649,24 @@
    "to": "doc:rules",
    "kind": "gates",
    "label": "every rule carries paths:"
+  },
+  {
+   "from": "script:cloud-hooks",
+   "to": "hook:context-gauge",
+   "kind": "loads",
+   "label": "UserPromptSubmit + PostToolUse in a cloud checkout"
+  },
+  {
+   "from": "script:cloud-hooks",
+   "to": "hook:subagent-budget",
+   "kind": "loads",
+   "label": "PreToolUse in a cloud checkout"
+  },
+  {
+   "from": "script:cloud-hooks",
+   "to": "script:lib",
+   "kind": "reads",
+   "label": "isMain"
   }
  ]
 }

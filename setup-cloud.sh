@@ -10,8 +10,10 @@
 #   2. setup.sh: skills, agents, rules and reference docs, linked as on a local machine.
 #   3. <root>/CLAUDE.md, generated: cloud rules + universal standards + the domain file of
 #      each domain the session's repos belong to + the skill index. Claude Code loads it
-#      for any cwd under <root>. No hook is wired (docs/MIGRATION-cloud.md, phase 2).
+#      for any cwd under <root>.
 #   4. Toolchains the attached repos need: just, Godot (games), Git LFS objects.
+#   5. context-gauge and subagent-budget wired into each checkout's untracked, excluded
+#      .claude/settings.json (scripts/cloud-hooks.mjs, #473): a single-repo session reads it.
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4 (tests).
@@ -107,5 +109,13 @@ if [ "${SETUP_CLOUD_SKIP_TOOLCHAINS:-}" != "1" ]; then
         (cd "$(dirname "$attrs")" && timeout 300 git lfs pull >/dev/null 2>&1) || warn "git lfs pull failed in $(dirname "$attrs")"
     done
 fi
+
+# --- 5. context hooks ---
+# A cloud session reads no ~/.claude/settings.json, only the repo's own .claude/settings.json.
+for dir in "$ROOT"/*/; do
+    dir="${dir%/}"
+    [ -e "$dir/.git" ] || continue
+    node "$REPO/scripts/cloud-hooks.mjs" "$dir" "$REPO/hooks" >/dev/null || warn "cloud-hooks failed in $dir"
+done
 
 echo "setup-cloud: done (root $ROOT; domains:${domains:- none})"

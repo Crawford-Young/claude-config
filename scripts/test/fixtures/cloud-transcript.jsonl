@@ -1,0 +1,5 @@
+{"type":"user","isSidechain":false,"sessionId":"00000000-0000-4000-8000-000000000473","origin":{"kind":"task-notification"},"message":{"role":"user"}}
+{"type":"assistant","isSidechain":false,"sessionId":"00000000-0000-4000-8000-000000000473","message":{"role":"assistant","usage":{"input_tokens":2,"cache_creation_input_tokens":22410,"cache_read_input_tokens":63957,"output_tokens":198}}}
+{"type":"user","isSidechain":false,"sessionId":"00000000-0000-4000-8000-000000000473","message":{"role":"user"}}
+{"type":"assistant","isSidechain":false,"sessionId":"00000000-0000-4000-8000-000000000473","message":{"role":"assistant","usage":{"input_tokens":4,"cache_creation_input_tokens":2505,"cache_read_input_tokens":137029,"output_tokens":878}}}
+{"type":"assistant","isSidechain":true,"sessionId":"00000000-0000-4000-8000-000000000473","message":{"role":"assistant","usage":{"input_tokens":2,"cache_creation_input_tokens":1118,"cache_read_input_tokens":87494,"output_tokens":1007}}}
