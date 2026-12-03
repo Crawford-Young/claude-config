@@ -5,13 +5,13 @@ Purple while the baked caption highlights that word, black otherwise; x-ranges a
 import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python -I drops the script dir
 from PIL import Image, ImageDraw, ImageFont
-from common import BLACK, FONT_BOLD, PURPLE, load_spec
+from common import BLACK, PURPLE, font_path, load_spec
 
 if len(sys.argv) != 3:
     raise SystemExit(__doc__)
 spec, out = load_spec(sys.argv[1]), pathlib.Path(sys.argv[2]); out.mkdir(parents=True, exist_ok=True)
 W, H = spec.get("size", [972, 1728]); fs = spec.get("font_size", 66); st = spec.get("stroke", round(fs / 11))
-font = ImageFont.truetype(FONT_BOLD, fs)
+font = ImageFont.truetype(font_path("bold"), fs)
 colors = {"purple": PURPLE, "black": BLACK}
 lines = []
 for m in spec["masks"]:
