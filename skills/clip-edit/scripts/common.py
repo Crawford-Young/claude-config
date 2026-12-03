@@ -4,9 +4,56 @@ Scripts run with `python -I` (isolated), so each one adds this folder to sys.pat
 """
 import glob, json, os, pathlib, shutil, subprocess
 
-FONT_BOLD = "C:/Windows/Fonts/arialbd.ttf"
 PURPLE = (124, 77, 247, 255)   # #7C4DF7 active-word box
 BLACK = (12, 12, 14, 255)
+
+_FONT_CANDIDATES = {
+    "bold": (
+        "CLIP_EDIT_FONT",
+        (
+            "C:/Windows/Fonts/arialbd.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        ),
+    ),
+    "ui": (
+        "CLIP_EDIT_UI_FONT",
+        (
+            "C:/Windows/Fonts/seguisb.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        ),
+    ),
+}
+
+
+def font_path(kind="bold"):
+    """Path to a TrueType font for `kind` ('bold' captions or 'ui' chrome): env override, Windows, Linux/macOS."""
+    if kind not in _FONT_CANDIDATES:
+        raise ValueError(f"unknown font kind: {kind!r}")
+    env_var, candidates = _FONT_CANDIDATES[kind]
+    override = os.environ.get(env_var)
+    if override:
+        if os.path.isfile(override):
+            return override
+        raise SystemExit(f"{kind} font not found at {env_var}={override}")
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    raise SystemExit(
+        f"{kind} font not found: set {env_var} or install Liberation/DejaVu Sans (tried {', '.join(candidates)})"
+    )
+
+
+def __getattr__(name):
+    if name == "FONT_BOLD":
+        return font_path("bold")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def ffmpeg(tool="ffmpeg"):
@@ -69,7 +116,7 @@ def draw_caption(size, words, active, center_y, font_size=66, stroke=None):
     """Transparent RGBA frame: white words with black stroke, purple box behind the active word.
     Padding scales with font size (66px -> 4px side, 8px top, 12px bottom)."""
     from PIL import Image, ImageDraw, ImageFont
-    font = ImageFont.truetype(FONT_BOLD, font_size)
+    font = ImageFont.truetype(font_path("bold"), font_size)
     stroke = round(font_size / 11) if stroke is None else stroke
     W, H = size
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))

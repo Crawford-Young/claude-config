@@ -6,7 +6,7 @@ Writes bg_off.png (base, use as the segment's video), ring.png, cap_NN.png, over
 import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # python -I drops the script dir
 from PIL import Image, ImageDraw, ImageFont
-from common import load_spec, render_captions
+from common import font_path, load_spec, render_captions
 
 if len(sys.argv) != 4:
     raise SystemExit(__doc__)
@@ -26,7 +26,7 @@ face = Image.open(pfp_src).convert("RGB").crop(tuple(spec["crop"])).resize((2 * 
 mask = Image.new("L", face.size, 0); ImageDraw.Draw(mask).ellipse([0, 0, *face.size], fill=255)
 base.paste(face, ((AV_C[0] - AV_R) * S, (AV_C[1] - AV_R) * S), mask)
 # name tag, bottom-left of tile
-fn = ImageFont.truetype("C:/Windows/Fonts/seguisb.ttf", 26 * S)
+fn = ImageFont.truetype(font_path("ui"), 26 * S)
 tw = d.textlength(spec["name"], font=fn)
 d.rounded_rectangle([40 * S, 630 * S, 40 * S + tw + 28 * S, 672 * S], radius=10 * S, fill=(0, 0, 0, 150))
 d.text((54 * S, 634 * S), spec["name"], font=fn, fill=WHITE)
