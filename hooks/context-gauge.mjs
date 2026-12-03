@@ -12,6 +12,8 @@
 //   200k  warn   loud note: checkpoint, then run the continuation skill, once
 //   250k  block  exit 2 on UserPromptSubmit — the last gate
 // Env overrides per band: CLAUDE_CTX_NUDGE / _WARN / _BLOCK.
+// CLAUDE_CTX_CLOUD (set in cloud by scripts/cloud-hooks.mjs): warn and block say hand off
+// to a fresh director (cloud-company.md) instead of the continuation skill.
 //
 // The window is only a FLOOR: when one is known, blockAt = min(250k, 0.94 x
 // window), and warn/nudge are clamped so they never exceed it. Window, first
@@ -255,7 +257,20 @@ export function nudgeText(tokens, t, window = null) {
   ].join(' ');
 }
 
-export function warnText(tokens, t, window = null) {
+/** True in a cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs): close out by handoff. */
+const isCloud = (env) => !!env.CLAUDE_CTX_CLOUD;
+
+const HANDOFF_DOC = '~/code/claude-config/skills/agent-factory/cloud-company.md';
+
+export function warnText(tokens, t, window = null, env = process.env) {
+  if (isCloud(env)) {
+    return [
+      `[context-gauge] Session context is ~${fmt(tokens)} tokens (warn line ${fmt(t.warn)})${floorNote(window)}.`,
+      `Hand off now: commit with the resume block (What/Verified/Next/Ruled out), post the \`<!-- director-handoff -->\` comment on the issue,`,
+      `then send HANDOFF to the company director (${HANDOFF_DOC}).`,
+      `Blocking at ${fmt(t.blockAt)}.`,
+    ].join(' ');
+  }
   return [
     `[context-gauge] Session context is ~${fmt(tokens)} tokens (warn line ${fmt(t.warn)})${floorNote(window)}.`,
     `Checkpoint now: commit with the resume block (What/Verified/Next/Ruled out) and comment open blockers on the issue.`,
@@ -264,7 +279,19 @@ export function warnText(tokens, t, window = null) {
   ].join(' ');
 }
 
-export function blockText(tokens, t, window = null) {
+export function blockText(tokens, t, window = null, env = process.env) {
+  if (isCloud(env)) {
+    return [
+      `Context is ~${fmt(tokens)} tokens — over the ${fmt(t.blockAt)} hard stop${floorNote(window)}.`,
+      ``,
+      `Hand off now (${HANDOFF_DOC}):`,
+      `  1. Commit with the resume block (What/Verified/Next/Ruled out) and push the branch.`,
+      `  2. Post the handoff comment on the issue: first line \`<!-- director-handoff -->\`, at most 60 lines of pointers.`,
+      `  3. Send HANDOFF <repo>#<issue> <comment url> to the company director, which spawns your replacement.`,
+      ``,
+      `To override and keep going in this session, include CONTEXT OK in your message.`,
+    ].join('\n');
+  }
   return [
     `Context is ~${fmt(tokens)} tokens — over the ${fmt(t.blockAt)} hard stop${floorNote(window)}.`,
     ``,
