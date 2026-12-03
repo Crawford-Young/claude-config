@@ -278,8 +278,8 @@ A cloud session reads no `~/.claude/settings.json`, only a single-repo session's
 `<repo>/.claude/settings.json` (#473). `setup-cloud.sh` step 5 runs
 `scripts/cloud-hooks.mjs`, which merges context-gauge (UserPromptSubmit, PostToolUse) and
 subagent-budget (PreToolUse) into that file in command-string form with the path quoted,
-plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 200000, `_WARN` 250000, `_BLOCK` 300000) and `CLAUDE_CTX_CLOUD` 1, which
-switches the warn and block texts to the director handoff. An untracked file is listed in
+plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 200000, `_WARN` 250000,
+`_BLOCK` 300000) and `CLAUDE_CTX_CLOUD` 1, which switches the warn and block texts to the director handoff. An untracked file is listed in
 `.git/info/exclude`; a tracked one (metroduel's `enabledPlugins`, #475) is merged in the working
 copy and marked `git update-index --skip-worktree`, so its own keys still apply and `git status`,
 `git add` and `commit -a` don't see the hooks. A tracked file that differs from HEAD, a sparse
