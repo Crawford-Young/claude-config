@@ -229,7 +229,7 @@ test('a tracked settings.json staged, deleted, or skip-worktree but absent is le
     setup(r);
     const res = r.run();
     assert.equal(res.status, 0, name);
-    assert.match(res.stderr, /WARNING.*left alone/, name);
+    assert.match(res.stderr, /WARNING.*local changes.*left alone/, name);
     if (name !== 'staged') assert.ok(!existsSync(r.settingsPath), `${name}: nothing written`);
     else assert.equal(readFileSync(r.settingsPath, 'utf8'), '{"env":{"MINE":"1"}}\n');
   }
