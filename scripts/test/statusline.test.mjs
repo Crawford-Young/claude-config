@@ -108,9 +108,10 @@ test('high usage: red/yellow thresholds, cold cache with miss cause, fast tag', 
 });
 
 test('no rate_limits: no window bars', () => {
-  // Outside git: in a checkout the row shows the short SHA, which can contain '7d ' (c8a4a7d).
+  // Outside git, and match the bar rather than a bare '7d ': in a checkout the row shows the short
+  // SHA (c8a4a7d), and a random tmp-dir name can end in 5h or 7d too.
   const p = plain(render(at('no-rate-limits.json', tmp()), NOREG));
-  assert.ok(!p.includes('5h ') && !p.includes('7d '));
+  assert.ok(!/\b(5h|7d) [▰▱]/.test(p));
   assert.ok(p.split('\n')[1].startsWith('ctx '));
 });
 
