@@ -108,7 +108,8 @@ test('high usage: red/yellow thresholds, cold cache with miss cause, fast tag', 
 });
 
 test('no rate_limits: no window bars', () => {
-  const p = plain(render(json('no-rate-limits.json'), NOREG));
+  // Outside git: in a checkout the row shows the short SHA, which can contain '7d ' (c8a4a7d).
+  const p = plain(render(at('no-rate-limits.json', tmp()), NOREG));
   assert.ok(!p.includes('5h ') && !p.includes('7d '));
   assert.ok(p.split('\n')[1].startsWith('ctx '));
 });
