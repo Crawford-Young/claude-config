@@ -49,7 +49,7 @@
    "file": "rules/testing-traps.md",
    "summary": "User-level path-scoped rules, junctioned to ~/.claude/rules (#345). Each loads only when Claude reads a file its paths: globs match.",
    "rules": [
-    "TESTING-TRAPS.md (imported) on a *.test.tsx, *.spec.ts or e2e/ read",
+    "TESTING-TRAPS.md pointer (read on demand, never @-imported) on a *.test.tsx, *.spec.ts or e2e/ read",
     "Dependency rules on a package.json or pnpm lockfile read"
    ]
   },

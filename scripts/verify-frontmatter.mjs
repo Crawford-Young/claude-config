@@ -386,6 +386,19 @@ function checkClaudeMdCaps(workspaceRoot) {
   return { problems, sizes };
 }
 
+/**
+ * Whether a rule's body holds an @-import: `@path` at line start or after whitespace (an email
+ * has neither), outside fenced blocks and code spans, which Claude Code does not expand.
+ */
+function hasImport(text) {
+  const lines = text.split(/\r?\n/);
+  const close = lines[0]?.trim() === '---' ? lines.findIndex((l, i) => i > 0 && l.trim() === '---') : -1;
+  const body = lines.slice(close + 1).join('\n')
+    .replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, '')
+    .replace(/`[^`\n]*`/g, '');
+  return /(^|\s)@[^\s@]/.test(body);
+}
+
 /** The globs a rule's `paths:` names, inline (`paths: "a"`, `paths: [a, b]`) or as a `- a` list. */
 function rulePaths(text) {
   const lines = text.split(/\r?\n/);
@@ -408,7 +421,8 @@ function rulePaths(text) {
 /**
  * Rules (#345): <root>/rules is junctioned to ~/.claude/rules, which loads in every project. A
  * rule with a non-empty `paths:` loads only on a matching file read, so it is on demand; one
- * without would be resident in every session with no cap, so it fails. Absent dir = no rules.
+ * without would be resident in every session with no cap, so it fails, as does an @-import
+ * (loaded at start regardless of paths:). Absent dir = no rules.
  */
 function checkRules(workspaceRoot) {
   const root = join(workspaceRoot, 'rules');
@@ -422,6 +436,11 @@ function checkRules(workspaceRoot) {
     const parsed = parseFrontmatter(text);
     if (parsed.problem || rulePaths(text).length === 0) {
       problems.push(`${rel}: no paths: frontmatter — it would load in every session, uncapped; scope it with paths: or move it into a capped CLAUDE.md`);
+    }
+    // An @-import in a rule is expanded at session start whatever its paths: scope, so the
+    // imported file is resident in every repo. Point at it with a Read instead.
+    if (hasImport(text)) {
+      problems.push(`${rel}: @-import — it loads at session start in every repo despite paths:; replace it with a "Read <path>" pointer`);
     }
     sizes.push({ rel, bytes: byteLength(text) });
   }
@@ -501,7 +520,7 @@ for (const { rel, bytes, cap } of claudeMdCapResult.sizes) {
 }
 const rulesResult = checkRules(WORKSPACE_ROOT);
 for (const { rel, bytes } of rulesResult.sizes) {
-  console.log(`${rel}: ${bytes} B (on demand, paths-scoped; imports not counted)`);
+  console.log(`${rel}: ${bytes} B (on demand, paths-scoped)`);
 }
 
 let syncedTotal = 0;
@@ -529,7 +548,7 @@ if (residentProblems.length > 0) {
   for (const p of residentProblems) console.error(`  ${p}`);
 }
 if (rulesResult.problems.length > 0) {
-  console.error(`\n--- UNSCOPED RULES (${rulesResult.problems.length}) — BLOCKER ---`);
+  console.error(`\n--- RULES (${rulesResult.problems.length}) — BLOCKER ---`);
   for (const p of rulesResult.problems) console.error(`  ${p}`);
 }
 const mirrorProblems = checkMirroredAgents(AGENTS_ROOT);

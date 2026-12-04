@@ -13,7 +13,7 @@ Personal Claude Code harness — fully owned skills, cross-platform Node scripts
 | `workspace/CLAUDE.md` | Universal standards | `~/code/CLAUDE.md` (symlink) |
 | `workspace/<domain>/CLAUDE.md` | Web / games / apps standards | `~/code/<domain>/CLAUDE.md` |
 | `workspace/docs/` | Reference docs (web stack docs, `TESTING-TRAPS`, games `DIAGNOSTICS` and `EXPORT`, brand) | `~/code/docs/...` (file-by-file symlinks) |
-| `rules/` | Path-scoped rules (`paths:` frontmatter, load on a Read/Write/Edit of a matching file; `testing-traps` imports `TESTING-TRAPS.md`) | `~/.claude/rules/` (junction) |
+| `rules/` | Path-scoped rules (`paths:` frontmatter, load on a Read/Write/Edit of a matching file; `testing-traps` points at `TESTING-TRAPS.md` to Read; a rule never `@`-imports, since an import loads at session start whatever its `paths:`) | `~/.claude/rules/` (junction) |
 | `statusline/` | Node statusline + subagent rows (`statusline/README.md`) | `statusLine` + `subagentStatusLine` commands |
 | `workspace/cloud/CLAUDE.md` + `setup-cloud.sh` | Cloud-session rules and bootstrap (claude.ai/code): links `~/code`, runs `setup.sh`, generates the root `CLAUDE.md`, installs `just`/Godot/LFS. Plan and open decisions: `docs/MIGRATION-cloud.md` | cloud environment setup script |
 | `setup-antigravity.sh` + `.agents/environment.json` | Antigravity cloud-VM bootstrap: links `~/code` + `setup.sh`, materializes Gemini-pillar skills into `~/.agents/skills/`, installs `just`/`ffmpeg`/`git-lfs`/`fonts-liberation` | Antigravity repo & project env-setup |

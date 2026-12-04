@@ -570,6 +570,32 @@ test('a rule scoped with paths: frontmatter passes and is reported as on-demand'
   assert.match(out, /rules\/traps\.md: \d+ B \(on demand/);
 });
 
+test('a scoped rule with an @-import fails: the import loads at session start in every repo', () => {
+  const root = validWorkspaceRoot();
+  mkdirSync(join(root, 'rules'), { recursive: true });
+  writeFileSync(join(root, 'rules', 'eager.md'), '---\npaths:\n  - "**/*.test.tsx"\n---\nintro\n\n@~/code/docs/x.md\n', 'utf8');
+  writeFileSync(join(root, 'rules', 'lazy.md'), '---\npaths:\n  - "**/*.ts"\n---\nRead `~/code/docs/x.md`; mail a@b.c\n', 'utf8');
+  const { status, out } = runWorkspaceCheck(root);
+  assert.equal(status, 1, out);
+  assert.match(out, /rules\/eager\.md: @-import/);
+  assert.doesNotMatch(out, /rules\/lazy\.md: @-import/);
+});
+
+test('a scoped rule with an inline or list-item @-import fails; one inside code passes', () => {
+  const root = validWorkspaceRoot();
+  mkdirSync(join(root, 'rules'), { recursive: true });
+  const rule = (body) => `---\npaths:\n  - "**/*.ts"\n---\n${body}\n`;
+  writeFileSync(join(root, 'rules', 'inline.md'), rule('See @~/code/docs/x.md for traps.'), 'utf8');
+  writeFileSync(join(root, 'rules', 'item.md'), rule('- @docs/x.md'), 'utf8');
+  writeFileSync(join(root, 'rules', 'code.md'), rule('Use `@types/node`.\n```ts\n@Component()\n@~/x.md\n```'), 'utf8');
+  const { status, out } = runWorkspaceCheck(root);
+  assert.equal(status, 1, out);
+  assert.match(out, /rules\/inline\.md: @-import/);
+  assert.match(out, /rules\/item\.md: @-import/);
+  assert.doesNotMatch(out, /rules\/code\.md: @-import/);
+  assert.match(out, /--- RULES \(2\) — BLOCKER ---/);
+});
+
 test('a rule with no paths: frontmatter fails as uncapped resident context', () => {
   const root = validWorkspaceRoot();
   mkdirSync(join(root, 'rules'), { recursive: true });
@@ -577,7 +603,7 @@ test('a rule with no paths: frontmatter fails as uncapped resident context', () 
   const { status, out } = runWorkspaceCheck(root);
   assert.equal(status, 1, out);
   assert.match(out, /rules\/always\.md: no paths:/);
-  assert.match(out, /--- UNSCOPED RULES \(1\) — BLOCKER ---/);
+  assert.match(out, /--- RULES \(1\) — BLOCKER ---/);
   assert.doesNotMatch(out, /RESIDENT BYTE CAP EXCEEDED/, 'a rules problem is not a byte-cap problem');
 });
 
@@ -599,7 +625,7 @@ test('a rule with an empty paths: fails, inline or as a bare key', () => {
   assert.equal(status, 1, out);
   assert.match(out, /rules\/bare\.md: no paths:/);
   assert.match(out, /rules\/inline\.md: no paths:/);
-  assert.match(out, /UNSCOPED RULES \(2\)/);
+  assert.match(out, /--- RULES \(2\)/);
 });
 
 test('a rule whose paths: holds only a YAML comment fails', () => {
