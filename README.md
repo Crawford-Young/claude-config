@@ -16,6 +16,7 @@ Personal Claude Code harness — fully owned skills, cross-platform Node scripts
 | `rules/` | Path-scoped rules (`paths:` frontmatter, load on a Read/Write/Edit of a matching file; `testing-traps` imports `TESTING-TRAPS.md`) | `~/.claude/rules/` (junction) |
 | `statusline/` | Node statusline + subagent rows (`statusline/README.md`) | `statusLine` + `subagentStatusLine` commands |
 | `workspace/cloud/CLAUDE.md` + `setup-cloud.sh` | Cloud-session rules and bootstrap (claude.ai/code): links `~/code`, runs `setup.sh`, generates the root `CLAUDE.md`, installs `just`/Godot/LFS. Plan and open decisions: `docs/MIGRATION-cloud.md` | cloud environment setup script |
+| `setup-antigravity.sh` + `.agents/environment.json` | Antigravity cloud-VM bootstrap: links `~/code` + `setup.sh`, materializes Gemini-pillar skills into `~/.agents/skills/`, installs `just`/`ffmpeg`/`git-lfs`/`fonts-liberation` | Antigravity repo & project env-setup |
 | `docs/` | Repo-only docs (migration notes, prompts) | — |
 
 Claude Code loads every `CLAUDE.md` from the working directory upward, so a session in `~/code/web/<repo>` gets universal → web → repo rules. Skill routing is `skills/INDEX.md` (trigger → SKILL.md path), injected by `hooks/session-start.mjs` every session; every skill carries `disable-model-invocation: true`, so its description only feeds the `/` menu and the model Reads the SKILL.md instead of calling the Skill tool (#64).
