@@ -201,7 +201,7 @@ test('bands split at the thresholds', () => {
 // --- what the messages say ---
 
 test('nudge says stop at the next green commit, with no auto-compact framing', () => {
-  const text = nudgeText(160_000, thresholds(null, {}));
+  const text = nudgeText(160_000, thresholds(null, {}), null, {});
   assert.match(text, /160k/);
   assert.match(text, /next green commit/i);
   assert.doesNotMatch(text, /auto-compact|not cost|window/i);
@@ -230,32 +230,24 @@ test('the window is named only when the floor applied', () => {
   assert.doesNotMatch(blockText(260_000, thresholds(null, {}), null, {}), /window|auto-compact/i);
 });
 
-// A cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs) hands off to a fresh
-// director instead of pasting a continuation block into a window it can't open (#473).
+// A cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs) is informational only:
+// auto-compact runs, directors never hand off (owner ruling 2026-12-04).
 const CLOUD = { CLAUDE_CTX_CLOUD: '1' };
-const cloudT = { nudge: 200_000, warn: 250_000, blockAt: 300_000 };
+const cloudT = { nudge: 200_000, warn: 250_000, blockAt: 100_000_000 };
 
-test('cloud warn: commit, post the director-handoff comment, send HANDOFF; no continuation skill', () => {
-  const text = warnText(260_000, cloudT, null, CLOUD);
-  assert.match(text, /260k/);
-  assert.match(text, /What\/Verified\/Next\/Ruled out/);
-  assert.match(text, /<!-- director-handoff -->/);
-  assert.match(text, /HANDOFF/);
-  assert.match(text, /company director/);
-  assert.match(text, /skills\/agent-factory\/cloud-company\.md/);
-  assert.match(text, /300k/);
-  assert.doesNotMatch(text, /continuation/i);
+test('cloud nudge and warn: auto-compact will run; preserve issue number and Next:; no hand-off, no hard stop', () => {
+  for (const text of [nudgeText(210_000, cloudT, null, CLOUD), warnText(260_000, cloudT, null, CLOUD)]) {
+    assert.match(text, /auto-compact will run/i);
+    assert.match(text, /issue number/);
+    assert.match(text, /Next:/);
+    assert.doesNotMatch(text, /HANDOFF|director-handoff|Hand off|hard stop|Blocking|continuation/i);
+  }
 });
 
-test('cloud block: the hand-off close-out replaces the cost line and the /exit-and-paste steps', () => {
+test('cloud block text (unreachable at the cloud band) says compact, never hand off', () => {
   const text = blockText(310_000, cloudT, null, CLOUD);
-  assert.match(text, /310k/);
-  assert.match(text, /300k hard stop/);
-  assert.match(text, /What\/Verified\/Next\/Ruled out/);
-  assert.match(text, /<!-- director-handoff -->/);
-  assert.match(text, /HANDOFF/);
-  assert.match(text, /skills\/agent-factory\/cloud-company\.md/);
-  assert.doesNotMatch(text, /continuation|\/exit|\/compact|pasted|\$0\.083|Past ~200k/);
+  assert.match(text, /\/compact/);
+  assert.doesNotMatch(text, /HANDOFF|director-handoff|continuation|\/exit/);
 });
 
 test('local text is unchanged when CLAUDE_CTX_CLOUD is unset or empty', () => {

@@ -10,5 +10,5 @@ This session runs in an ephemeral cloud container, not on the Windows machine. W
 - **Gates run on Linux.** Windows-only notes below (Application Control, `taskkill`, winget paths, the `mongodb+srv` resolver) don't apply. `godot` and `just` are on PATH and LFS assets are pulled when a games repo is attached. A gate blocked by the network policy is reported as blocked with the host, never skipped or mocked.
 - **Secrets:** there is no `.env.local`. Tests use their placeholder env; work needing a live database or third-party key stops and asks.
 - **Dispatch:** a subagent can't spawn subagents here. Cross-repo work is a company: one director, one repo-director session per repo, workers under each. Read `claude-config/skills/agent-factory/cloud-company.md` before directing or when briefed as a repo director.
-- **Context:** single-repo sessions run `context-gauge`: at 250k a director hands off (`cloud-company.md`); never past 300k.
+- **Context:** `context-gauge` only informs: let auto-compact run, `/clear` only when done (`cloud-company.md`).
 - **Messages to the user:** only a question nothing else answers, a held PR, or a block only they can clear. No progress reports. Every PR number shown is a link.

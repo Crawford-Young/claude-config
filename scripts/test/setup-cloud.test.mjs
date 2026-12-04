@@ -97,13 +97,13 @@ test('each git checkout gets the hooks: an untracked settings.json excluded, a t
   assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: gauge }] }]);
   assert.deepEqual(settings.hooks.PostToolUse, [{ hooks: [{ type: 'command', command: gauge }] }]);
   assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, `node "${join(s.repo, 'hooks')}/subagent-budget.mjs"`);
-  assert.equal(settings.env.CLAUDE_CTX_BLOCK, '300000');
+  assert.equal(settings.env.CLAUDE_CTX_BLOCK, '100000000');
   const exclude = () => readFileSync(join(s.root, 'site', '.git', 'info', 'exclude'), 'utf8');
   assert.equal(exclude().split('\n').filter((l) => l === '.claude/settings.json').length, 1);
   assert.equal(git('site', 'status', '--porcelain', '--untracked-files=all', '.claude').stdout, '');
   const game = JSON.parse(readFileSync(join(s.root, 'game', '.claude', 'settings.json'), 'utf8'));
   assert.deepEqual(game.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: gauge }] }]);
-  assert.equal(game.env.CLAUDE_CTX_BLOCK, '300000');
+  assert.equal(game.env.CLAUDE_CTX_BLOCK, '100000000');
   assert.equal(git('game', 'status', '--porcelain', '--untracked-files=all', '.claude').stdout, '');
   assert.equal(git('game', 'show', 'HEAD:.claude/settings.json').stdout, '{}\n');
   assert.doesNotMatch(r.stderr, /cloud-hooks/);
