@@ -12,8 +12,8 @@
 //   200k  warn   loud note: checkpoint, then run the continuation skill, once
 //   250k  block  exit 2 on UserPromptSubmit — the last gate
 // Env overrides per band: CLAUDE_CTX_NUDGE / _WARN / _BLOCK.
-// CLAUDE_CTX_CLOUD (set in cloud by scripts/cloud-hooks.mjs): warn and block say hand off
-// to a fresh director (cloud-company.md) instead of the continuation skill.
+// CLAUDE_CTX_CLOUD (set in cloud by scripts/cloud-hooks.mjs): every band text is informational
+// ("auto-compact will run"); cloud sets BLOCK far above any window, so nothing hands off or blocks.
 //
 // The window is only a FLOOR: when one is known, blockAt = min(250k, 0.94 x
 // window), and warn/nudge are clamped so they never exceed it. Window, first
@@ -249,7 +249,18 @@ const fmt = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : `${Math.
 /** Mention the window only when the floor applied (`window` is then non-null). */
 const floorNote = (window) => (window ? ` (the ${fmt(window)} window floors the bands)` : '');
 
-export function nudgeText(tokens, t, window = null) {
+/** True in a cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs): bands are informational. */
+const isCloud = (env) => !!env.CLAUDE_CTX_CLOUD;
+
+/** Cloud bands never hand off: auto-compact runs, and resume state lives on GitHub (cloud-company.md). */
+const cloudText = (tokens, line, label, window) =>
+  [
+    `[context-gauge] Session context is ~${fmt(tokens)} tokens (${label} line ${fmt(line)})${floorNote(window)}.`,
+    `Auto-compact will run; keep working. Before it does, preserve the issue number and the commit body's Next: line (commit and push resume state, comment open blockers on the issue).`,
+  ].join(' ');
+
+export function nudgeText(tokens, t, window = null, env = process.env) {
+  if (isCloud(env)) return cloudText(tokens, t.nudge, 'nudge', window);
   return [
     `[context-gauge] Session context is ~${fmt(tokens)} tokens (nudge line ${fmt(t.nudge)})${floorNote(window)}.`,
     `Sessions get slower and costlier as context grows. Carry on, but stop at the next green commit rather than drifting past it.`,
@@ -257,20 +268,8 @@ export function nudgeText(tokens, t, window = null) {
   ].join(' ');
 }
 
-/** True in a cloud session (CLAUDE_CTX_CLOUD, set by scripts/cloud-hooks.mjs): close out by handoff. */
-const isCloud = (env) => !!env.CLAUDE_CTX_CLOUD;
-
-const HANDOFF_DOC = '~/code/claude-config/skills/agent-factory/cloud-company.md';
-
 export function warnText(tokens, t, window = null, env = process.env) {
-  if (isCloud(env)) {
-    return [
-      `[context-gauge] Session context is ~${fmt(tokens)} tokens (warn line ${fmt(t.warn)})${floorNote(window)}.`,
-      `Hand off now: commit with the resume block (What/Verified/Next/Ruled out), post the \`<!-- director-handoff -->\` comment on the issue,`,
-      `then send HANDOFF to the company director (${HANDOFF_DOC}).`,
-      `Blocking at ${fmt(t.blockAt)}.`,
-    ].join(' ');
-  }
+  if (isCloud(env)) return cloudText(tokens, t.warn, 'warn', window);
   return [
     `[context-gauge] Session context is ~${fmt(tokens)} tokens (warn line ${fmt(t.warn)})${floorNote(window)}.`,
     `Checkpoint now: commit with the resume block (What/Verified/Next/Ruled out) and comment open blockers on the issue.`,
@@ -282,13 +281,9 @@ export function warnText(tokens, t, window = null, env = process.env) {
 export function blockText(tokens, t, window = null, env = process.env) {
   if (isCloud(env)) {
     return [
-      `Context is ~${fmt(tokens)} tokens — over the ${fmt(t.blockAt)} hard stop${floorNote(window)}.`,
+      `Context is ~${fmt(tokens)} tokens — over the ${fmt(t.blockAt)} line${floorNote(window)}.`,
       ``,
-      `Hand off now (${HANDOFF_DOC}):`,
-      `  1. Commit with the resume block (What/Verified/Next/Ruled out) and push the branch.`,
-      `  2. Post the handoff comment on the issue: first line \`<!-- director-handoff -->\`, at most 60 lines of pointers.`,
-      `  3. Send HANDOFF <repo>#<issue> <comment url> to the company director, which spawns your replacement.`,
-      ``,
+      `Run /compact (preserve the issue number and the commit body's Next: line); cloud sessions compact, they don't hand off.`,
       `To override and keep going in this session, include CONTEXT OK in your message.`,
     ].join('\n');
   }

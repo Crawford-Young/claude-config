@@ -28,7 +28,7 @@ The company director writes no code and reads no diffs. Its two jobs are to dele
 - **Roster** (strate#178, user ruling 2026-12-03: "Roster on GitHub"). Keep ONE roster comment on the private roster issue, `Crawford-Young/docs#5`, never on the ledger: claude-config is public and a session title can name private work. Its first line is the marker `<!-- strate-roster -->`, the marker strate searches for, followed by exactly one fenced `json` block: `{"schema": 1, "written_at": "<ISO UTC>", "sessions": [{"id", "parent_id", "title", "status_bucket", "model", "tags", "updated_at", "url"}]}`. Create it once with POST (`repos/Crawford-Young/docs/issues/5/comments`); on resume find it by the marker; update it in place (`gh api -X PATCH repos/Crawford-Young/docs/issues/comments/<id>`), re-reading it first and replacing only your own company's rows, whenever a director is spawned, reports, is archived, or a `<child-session-event>` arrives. Your rows (other companies' rows stay as they are): yourself first (`parent_id: null`, from `get_session`), then every session you spawned (tag `company`) from `list_sessions` with `children: true`, plus any child a repo director names in a report, under that director's id. An archived session keeps its row with its final `status_bucket`. `status_bucket` is one of `working|blocked|review_ready|completed|failed` (the API value, lowercased, prefix dropped); `model` is `session_context.model`, else `configured_model`; `url` is `https://claude.ai/code/<id>`. strate reads this to draw the cloud company, so never change the shape without bumping `schema`.
 - **Directory.** Handles and the envelope are in `company-ops` README. On spawn, and whenever a session changes, rewrite your own row in the company-ops directory issue (`directory` label; your comment is marked `<!-- directory:<handle> -->`). The docs#5 roster is shared by several company directors: merge your rows into it, never overwrite.
 - **Relay.** Forward a ledger line to a repo director only when it changes what that repo should do: a consumer of a released library, a pinned `strate-core` rev, a sibling with the same vulnerable dependency, a harness rule that just merged. One line, with the link. Everything else stays in the ledger, where any director can read it.
-- **Replace** a director that reports `HANDOFF`: spawn a new one as above, its brief the handoff comment URL in place of the ticket notes, then archive the old session and update the roster. A director at 300k or more (`context_usage.used_tokens`) without a `HANDOFF` is blocked and can't take a message: replace it the same way, its brief pointing at its last commit's `Next:` and its issue comments instead.
+- **Replace** a director only when its session is `failed` or archived: spawn a new one as above, its brief pointing at the old one's last commit `Next:` and its issue comments, then update the roster. A director that is merely long-running is never replaced: it compacts (below).
 - **Close** by auditing from GitHub (PR and issue state), never from reports, then one line per repo to the user.
 
 ## What reaches the user
@@ -66,18 +66,18 @@ Every PR number shown to the user is a link: `[strate#63](https://github.com/Cra
   - `REVIEW <repo>#<pr> <url> <class>: <why, one line>` plus the preview URL
   - `NEEDS_CONTEXT <repo>#<issue>: <question, with the options>`
   - `BLOCKED <repo>#<issue>: <what, and who can clear it>`
-  - `HANDOFF <repo>#<issue> <comment url>` at the 250k checkpoint (below)
   - `IDLE` when every assigned issue is closed or held
 - Post review verdicts and anything unfinished to the issue before ending, because the container doesn't outlive the session.
 
-## Context and handoff
+## Context: compact, don't hand off
 
-A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03: about 65k of platform prompt and tool definitions, the rest repo instructions), so cloud bands sit above the local 150k/200k/250k (owner ruling 2026-12-03: "Hand off 250k, stop 300k"). `setup-cloud.sh` sets them in a single-repo session's `.claude/settings.json`, where `context-gauge` enforces them:
+Owner ruling 2026-12-04: "we are going to use compacts (mainly autocompacts) and clears together to help with our new orchestration. clear only when completely done with something which will rarely happen as a director of all web apps. otherwise continute and compact".
 
-- **200k:** a note. Finish the step in hand at its next green commit.
-- **250k:** checkpoint. Commit with the resume block, post the handoff comment, and send `HANDOFF` to the company director, which spawns your replacement.
-- **300k:** the gauge blocks the next prompt. Never work past it, and never type `CONTEXT OK` to get past it.
+A director keeps working and lets auto-compact run. It never hands off at a token count. `/clear` (or a fresh session) only when its assigned work is completely done.
 
-The **handoff** is one issue comment on the ticket in hand, at most 60 lines. Its first line is `<!-- director-handoff -->`. It holds pointers, not restatements: links to the open PRs, issues and last commit (whose body carries `Next:`), the child sessions still running, one `Next:` line, and any blocker with who can clear it. The replacement reads it and the links, then carries on.
+- **Keep resume state on GitHub** so a compaction loses nothing: commit bodies with `Next:`, and verdicts and blockers as issue comments, written as they happen. After a compaction, re-read the issue and the last commit's `Next:`.
+- **Gauge bands are informational.** A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03), so `setup-cloud.sh` sets `context-gauge` to a note at 200k and a warn at 250k in a single-repo session's `.claude/settings.json`; both say "auto-compact will run; preserve the issue number and `Next:`". The block band is `100000000`, far above any window: the gauge never blocks and never asks for a handoff.
+- **Auto-compact window.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000` is an owner setting in Settings (about 240k trigger; without it a 1M window compacts near 784k). The server refuses it from a session, so never try to set it here.
+- **Replacement** happens only for a `failed` or archived session (see Replace above).
 
 These hooks are the only cap a cloud director has. Multi-repo sessions and project threads run no hooks, so they have no cap: watch their `used_tokens` yourself (`docs/MIGRATION-cloud.md` section 6).
