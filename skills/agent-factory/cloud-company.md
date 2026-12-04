@@ -77,7 +77,7 @@ A director keeps working and lets auto-compact run. It never hands off at a toke
 
 - **Keep resume state on GitHub** so a compaction loses nothing: commit bodies with `Next:`, and verdicts and blockers as issue comments, written as they happen. After a compaction, re-read the issue and the last commit's `Next:`.
 - **Gauge bands are informational.** A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03), so `setup-cloud.sh` sets `context-gauge` to a note at 200k and a warn at 250k in a single-repo session's `.claude/settings.json`; both say "auto-compact will run; preserve the issue number and `Next:`". The block band is `100000000`, far above any window: the gauge never blocks and never asks for a handoff.
-- **Auto-compact window.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000` is an owner setting in Settings (about 240k trigger; without it a 1M window compacts near 784k). The server refuses it from a session, so never try to set it here.
+- **Auto-compact window.** `CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000` was set by the owner in Settings on 2026-12-04, "for all models". The server refuses it from a session, so never try to set it here. Its effect is unverified: check `get_session` -> `external_metadata.autocompact_state.effective_window` on a fresh session.
 - **Replacement** happens only for a `failed` or archived session (see Replace above).
 
-These hooks are the only cap a cloud director has. Multi-repo sessions and project threads run no hooks, so they have no cap: watch their `used_tokens` yourself (`docs/MIGRATION-cloud.md` section 6).
+The cap is auto-compact; these hooks only inform. Multi-repo sessions and project threads run no hooks, so they get no notes: watch their `used_tokens` yourself (`docs/MIGRATION-cloud.md` section 6).

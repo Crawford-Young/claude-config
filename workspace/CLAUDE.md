@@ -47,7 +47,7 @@ The domain CLAUDE.md's gate list, at 100%, plus: repo README/CLAUDE.md, `.gitign
 
 ## Context
 
-- Compact by default (autocompact included): keep resume state on disk (commit body, issue comments) so a compaction loses nothing, and carry on. `/clear` or a fresh session only when a body of work is completely done (owner ruling 2026-12-04).
+- Cloud sessions (owner ruling 2026-12-04): compact by default, autocompact included; resume state stays on disk (commit body, issue comments); `/clear` or a fresh session only when a body of work is completely done. Local sessions: at a wave boundary get state on disk (commit body, issue comments), then run the continuation skill — a fresh window, not a compact.
 - Abandoning a wrong implementation path: use `/rewind`, not `/compact` — a compact keeps the wrong path in its summary.
 - Switch the session's own model only at a `/clear` boundary — a mid-session switch drops the prior model's thinking blocks and re-reads the whole context uncached.
 

@@ -283,9 +283,9 @@ plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 200000, `_WARN` 250
 `.git/info/exclude`; a tracked one (metroduel's `enabledPlugins`, #475) is merged in the working
 copy and marked `git update-index --skip-worktree`, so its own keys still apply and `git status`,
 `git add` and `commit -a` don't see the hooks. A tracked file that differs from HEAD, a sparse
-checkout, malformed JSON, or a directory that is not a git work tree is skipped. The hooks are the
-only cap a cloud session has: multi-repo sessions and project threads run none, so they have
-no cap (`docs/MIGRATION-cloud.md` section 6).
+checkout, malformed JSON, or a directory that is not a git work tree is skipped. The cap in cloud is
+auto-compact; the hooks only inform, and multi-repo sessions and project threads run none, so they get
+no notes (`docs/MIGRATION-cloud.md` section 6).
 
 ## autoMode.environment
 

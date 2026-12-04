@@ -620,7 +620,7 @@
     "Merges, never overwrites; a rerun adds nothing",
     "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 200k/250k/100M (owner ruling 2026-12-04: no block, compact don't hand off), and CLAUDE_CTX_CLOUD so context-gauge says auto-compact will run",
     "A tracked settings.json that differs from HEAD, a sparse checkout, or a malformed file is left alone with a warning",
-    "The only context cap a cloud session has; multi-repo sessions and project threads read no hooks and have none"
+    "Informational only (auto-compact is the cap); multi-repo sessions and project threads read no hooks, so they get no notes"
    ]
   },
   {
