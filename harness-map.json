@@ -624,6 +624,17 @@
    ]
   },
   {
+   "id": "script:cloud-compact",
+   "kind": "script",
+   "label": "cloud-compact.mjs",
+   "file": "scripts/cloud-compact.mjs",
+   "summary": "Called by setup-cloud.sh step 6: merges CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 into /etc/claude-code/managed-settings.json, which every cloud session should read (unverified until a fresh session's get_session shows 300000) whatever its repos or model (owner ruling 2026-12-05; the Settings value never reached a session).",
+   "rules": [
+    "Merges, never overwrites; a rerun writes nothing",
+    "Malformed JSON is left alone with a warning, exit 0"
+   ]
+  },
+  {
    "id": "store:docs-repo",
    "kind": "store",
    "label": "~/code/docs",
@@ -1665,6 +1676,12 @@
   },
   {
    "from": "script:cloud-hooks",
+   "to": "script:lib",
+   "kind": "reads",
+   "label": "isMain"
+  },
+  {
+   "from": "script:cloud-compact",
    "to": "script:lib",
    "kind": "reads",
    "label": "isMain"
