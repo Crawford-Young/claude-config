@@ -7,16 +7,18 @@
  * Why this file: the owner's Settings value for CLAUDE_CODE_AUTO_COMPACT_WINDOW (2026-12-04, "for
  * all models") never reached a session. Every session checked on 2026-12-04 and 2026-12-05 reported
  * `effective_window` 980000, source `model-default`, while an Opus session's context is 400k, so
- * auto-compact could never fire before the window filled. The server refuses the variable as an environment
- * variable, and a repo's .claude/settings.json reaches single-repo sessions only. Managed settings
- * (/etc/claude-code/managed-settings.json on Linux) are read by every session whatever its cwd and
- * outrank every other settings file, so setup-cloud.sh writes the window there before Claude starts.
+ * auto-compact could never fire before the window filled. update_environment refuses the name as a
+ * cloud environment variable, and a repo's .claude/settings.json reaches single-repo sessions only.
+ * Managed settings (/etc/claude-code/managed-settings.json on Linux) should reach every session
+ * whatever its cwd, so setup-cloud.sh writes the window there before Claude starts. Unverified until
+ * a fresh session's get_session shows effective_window 300000: server-managed settings, if sent,
+ * would replace this file.
  *
  * Merges, never overwrites: every other key and env entry in the file stays. Exit 0 on every
- * outcome but a usage error: a broken bootstrap must not block a session.
+ * outcome: a broken bootstrap must not block a session.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isMain } from './lib.mjs';
 
@@ -49,7 +51,9 @@ export function pinCompact(file) {
   const { settings, changed } = mergeCompact(current);
   if (!changed) return 'unchanged';
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
+  renameSync(tmp, file);
   return 'written';
 }
 
