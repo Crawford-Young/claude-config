@@ -21,7 +21,7 @@ function sandbox(siblings) {
   const repo = join(root, 'claude-config');
   mkdirSync(repo, { recursive: true });
   mkdirSync(home);
-  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs']) {
+  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs']) {
     cpSync(join(SRC, item), join(repo, item), { recursive: true });
   }
   for (const [name, marker] of Object.entries(siblings)) {
@@ -31,7 +31,7 @@ function sandbox(siblings) {
   const run = () =>
     spawnSync('bash', [join(repo, 'setup-cloud.sh')], {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1' },
+      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1', SETUP_CLOUD_MANAGED_SETTINGS: join(base, 'etc', 'managed-settings.json') },
     });
   return { base, root, home, repo, run };
 }
@@ -53,6 +53,8 @@ test('links ~/code and generates CLAUDE.md with only the attached domains', { sk
   }
   assert.ok(!text.includes('# CLAUDE.md — Apps Domain Standards'));
   assert.ok(text.indexOf('# Cloud sessions') < text.indexOf('Universal Development Standards'));
+  const managed = JSON.parse(readFileSync(join(s.base, 'etc', 'managed-settings.json'), 'utf8'));
+  assert.equal(managed.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '300000');
 });
 
 test('a second run regenerates the same file; Tauri and Expo repos are apps', { skip }, () => {

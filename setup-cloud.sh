@@ -15,6 +15,8 @@
 #   5. context-gauge and subagent-budget wired into each checkout's .claude/settings.json,
 #      with the informational cloud bands 200k/250k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
 #      single-repo session reads it. Untracked: excluded; tracked: skip-worktree (#475).
+#   6. CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 merged into the managed settings, which every
+#      session reads whatever its repos or model (scripts/cloud-compact.mjs).
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4 (tests).
@@ -118,5 +120,12 @@ for dir in "$ROOT"/*/; do
     [ -e "$dir/.git" ] || continue
     node "$REPO/scripts/cloud-hooks.mjs" "$dir" "$REPO/hooks" >/dev/null || warn "cloud-hooks failed in $dir"
 done
+
+# --- 6. auto-compact window ---
+# The Settings value never reached a session (effective_window 980k, model-default); managed
+# settings reach every session, single- or multi-repo, any model (scripts/cloud-compact.mjs).
+# SETUP_CLOUD_MANAGED_SETTINGS redirects the file (tests).
+node "$REPO/scripts/cloud-compact.mjs" ${SETUP_CLOUD_MANAGED_SETTINGS:+"$SETUP_CLOUD_MANAGED_SETTINGS"} >/dev/null ||
+    warn "cloud-compact failed"
 
 echo "setup-cloud: done (root $ROOT; domains:${domains:- none})"
