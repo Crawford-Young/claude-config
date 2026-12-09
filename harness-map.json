@@ -33,6 +33,14 @@
    ]
   },
   {
+   "id": "doc:claude-md-roblox",
+   "kind": "config",
+   "label": "roblox/CLAUDE.md",
+   "file": "workspace/roblox/CLAUDE.md",
+   "summary": "Rojo, Luau, Lune, StyLua, selene stack rules; receipt and DataStore safety.",
+   "rules": []
+  },
+  {
    "id": "doc:claude-md-apps",
    "kind": "config",
    "label": "apps/CLAUDE.md",
@@ -800,6 +808,12 @@
   {
    "from": "doc:claude-md-root",
    "to": "doc:claude-md-games",
+   "kind": "loads",
+   "label": "domain file wins"
+  },
+  {
+   "from": "doc:claude-md-root",
+   "to": "doc:claude-md-roblox",
    "kind": "loads",
    "label": "domain file wins"
   },
