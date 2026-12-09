@@ -114,14 +114,16 @@ if [ "${SETUP_CLOUD_SKIP_TOOLCHAINS:-}" != "1" ]; then
         [ -f "$rokit" ] || continue
         sed -nE 's/^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*"([^/"]+)\/([^@"]+)@([^"]+)".*/\1 \2 \3 \4/p' "$rokit" |
             while read -r tool owner name version; do
-                if command -v "$tool" >/dev/null 2>&1 && "$tool" --version 2>/dev/null | grep -qF "$version"; then
+                # -w: a pin of 0.33.1 is not met by 0.33.10.
+                if command -v "$tool" >/dev/null 2>&1 &&
+                    timeout 10 "$tool" --version </dev/null 2>/dev/null | grep -qwF -- "$version"; then
                     continue
                 fi
                 tmp="$(mktemp -d)"
                 got=""
                 for tag in "v$version" "$version"; do
                     for asset in "$tool-$version-linux-x86_64.zip" "$tool-v$version-linux-x86_64.zip" "$tool-$version-linux.zip" "$tool-linux-x86_64.zip" "$tool-linux.zip"; do
-                        if curl -fsSL --max-time 120 -o "$tmp/tool.zip" "https://github.com/$owner/$name/releases/download/$tag/$asset" 2>/dev/null; then
+                        if curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp/tool.zip" "https://github.com/$owner/$name/releases/download/$tag/$asset" 2>/dev/null; then
                             got=1
                             break 2
                         fi
