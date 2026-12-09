@@ -21,9 +21,9 @@ Adds the Roblox stack. Applies to every Rojo project (a repo with `default.proje
 
 ## Money and data (wrong here costs real Robux or player saves)
 
-- **`ProcessReceipt` is idempotent:** record the `PurchaseId` in the player's DataStore entry in the same `UpdateAsync` that grants the product, return `PurchaseGranted` only after that write succeeds, and `NotProcessedYet` on any failure. Roblox retries until it gets `PurchaseGranted`, so a grant before the write duplicates and a lost write loses the purchase.
+- **`ProcessReceipt` is idempotent:** a `PurchaseId` already recorded returns `PurchaseGranted` with no second grant; otherwise grant and record it in one `UpdateAsync`, and return `PurchaseGranted` only after that write succeeds. Player not in the server, or any failure: `NotProcessedYet`, which Roblox calls again later. A grant before the write duplicates; a lost write loses the purchase.
 - Game pass ownership is checked on the server (`UserOwnsGamePassAsync` at join, `PromptGamePassPurchaseFinished` for buys this session), never trusted from the client.
-- Every DataStore call is wrapped in `pcall` with retry; save on `PlayerRemoving` and in `BindToClose`; use `UpdateAsync`, not `SetAsync`, so concurrent servers don't overwrite each other.
+- Every DataStore and `MarketplaceService` call is wrapped in `pcall` with retry; save on `PlayerRemoving` and in `BindToClose`. `UpdateAsync` makes one read-modify-write atomic, but a server writing back its whole cached profile still overwrites another server's write, so hold a session lock in the profile while a server owns it.
 - Game pass and developer product IDs live in one config module. The user creates them on the Creator Dashboard; an ID of `0` means not created yet, and the code must skip it, not crash.
 - Paid random items (crates, eggs) are gated on `PolicyService:GetPolicyInfoForPlayerAsync().ArePaidRandomItemsRestricted` and show their odds, or the experience breaks Roblox policy.
 
