@@ -67,6 +67,18 @@ test('a second run regenerates the same file; Tauri and Expo repos are apps', { 
   assert.ok(!first.includes('# CLAUDE.md — Web Domain Standards'));
 });
 
+test('a Rojo repo is roblox, not web, even with a package.json', { skip }, () => {
+  const s = sandbox({ place: 'default.project.json' });
+  writeFileSync(join(s.root, 'place', 'package.json'), '{}');
+  const r = s.run();
+  assert.equal(r.status, 0, r.stderr);
+  const text = readFileSync(join(s.root, 'CLAUDE.md'), 'utf8');
+  assert.ok(text.includes('# CLAUDE.md — Roblox Domain Standards'));
+  assert.ok(!text.includes('# CLAUDE.md — Web Domain Standards'));
+  assert.ok(!text.includes('# CLAUDE.md — Games Domain Standards'));
+  assert.match(r.stdout, /domains: roblox\b/);
+});
+
 test('a hand-written CLAUDE.md at the root is left alone', { skip }, () => {
   const s = sandbox({});
   writeFileSync(join(s.root, 'CLAUDE.md'), 'mine\n');

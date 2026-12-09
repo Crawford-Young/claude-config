@@ -75,6 +75,7 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 | docs | — (prose) | Private, so it must be attached to any session that reads a spec |
 | cybond-specs | — (issues only, no code) | Private; holds scheduling-advisor's specs, so that repo's director attaches it |
 | flatline | Empty repo | — |
+| roblox-tycoon | StyLua, Lune tests, `rojo build` (tools installed from its `rokit.toml` by `setup-cloud.sh`) | selene needs `setup.rbxcdn.com` and `clientsettingscdn.roblox.com` for the Roblox API dump (network policy; CI runs it). Studio sync, playtest and publishing need the machine |
 
 ## 5. What cloud-only costs
 

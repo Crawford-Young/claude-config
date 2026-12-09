@@ -125,6 +125,7 @@ function validWorkspaceRoot() {
     'workspace/games/CLAUDE.md': 'games claude md\n',
     'workspace/apps/CLAUDE.md': 'apps claude md\n',
     'workspace/cloud/CLAUDE.md': 'cloud claude md\n',
+    'workspace/roblox/CLAUDE.md': 'roblox claude md\n',
   });
 }
 
@@ -430,6 +431,7 @@ test('a CLAUDE.md over its cap fails', () => {
     'workspace/games/CLAUDE.md': 'games claude md\n',
     'workspace/apps/CLAUDE.md': 'apps claude md\n',
     'workspace/cloud/CLAUDE.md': 'cloud claude md\n',
+    'workspace/roblox/CLAUDE.md': 'roblox claude md\n',
   });
   const { status, out } = runWorkspaceCheck(root);
   assert.equal(status, 1);
@@ -446,6 +448,7 @@ test('CRLF line endings are normalized before measuring, so Windows and CI agree
     'workspace/games/CLAUDE.md': 'games claude md\n',
     'workspace/apps/CLAUDE.md': 'apps claude md\n',
     'workspace/cloud/CLAUDE.md': 'cloud claude md\n',
+    'workspace/roblox/CLAUDE.md': 'roblox claude md\n',
   });
   const { status, out } = runWorkspaceCheck(root);
   assert.equal(status, 1);
@@ -458,6 +461,7 @@ test('a missing CLAUDE.md file is a failure, not a silent skip', () => {
     'workspace/web/CLAUDE.md': 'web claude md\n',
     'workspace/games/CLAUDE.md': 'games claude md\n',
     'workspace/cloud/CLAUDE.md': 'cloud claude md\n',
+    'workspace/roblox/CLAUDE.md': 'roblox claude md\n',
     // workspace/apps/CLAUDE.md intentionally absent
   });
   const { status, out } = runWorkspaceCheck(root);
@@ -472,6 +476,7 @@ test('a new workspace/<domain>/CLAUDE.md with no CAPS entry fails, not silently 
     'workspace/games/CLAUDE.md': 'games claude md\n',
     'workspace/apps/CLAUDE.md': 'apps claude md\n',
     'workspace/cloud/CLAUDE.md': 'cloud claude md\n',
+    'workspace/roblox/CLAUDE.md': 'roblox claude md\n',
     // A brand-new domain's CLAUDE.md, never added to CAPS.claudeMd — this must be caught the
     // moment the file exists, not only once someone remembers to add a cap for it.
     'workspace/robots/CLAUDE.md': 'robots claude md\n',

@@ -48,7 +48,8 @@ fi
 bash "$REPO/setup.sh" >/dev/null || warn "setup.sh failed"
 
 # --- 3. generated <root>/CLAUDE.md ---
-# Domain by marker file: Godot project -> games; Tauri or Expo -> apps; other package.json -> web.
+# Domain by marker file: Godot project -> games; Rojo project -> roblox; Tauri or Expo -> apps;
+# other package.json -> web.
 domains=""
 add_domain() { case " $domains " in *" $1 "*) ;; *) domains="$domains $1" ;; esac; }
 for dir in "$ROOT"/*/; do
@@ -56,6 +57,8 @@ for dir in "$ROOT"/*/; do
     [ "$dir" = "$REPO" ] && continue
     if [ -f "$dir/project.godot" ]; then
         add_domain games
+    elif [ -f "$dir/default.project.json" ]; then
+        add_domain roblox
     elif [ -d "$dir/src-tauri" ] || [ -f "$dir/app.json" ]; then
         add_domain apps
     elif [ -f "$dir/package.json" ]; then
@@ -102,6 +105,39 @@ if [ "${SETUP_CLOUD_SKIP_TOOLCHAINS:-}" != "1" ]; then
         fi
         rm -rf "$tmp"
     fi
+
+    # Roblox: each tool a repo's rokit.toml pins (`name = "owner/repo@version"`), from its GitHub
+    # release. rokit can't do this itself: it resolves releases through api.github.com, which the
+    # cloud proxy refuses; release downloads are allowed. Asset names differ per tool, so try the
+    # common shapes and keep the first that exists.
+    for rokit in "$ROOT"/*/rokit.toml; do
+        [ -f "$rokit" ] || continue
+        sed -nE 's/^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*"([^/"]+)\/([^@"]+)@([^"]+)".*/\1 \2 \3 \4/p' "$rokit" |
+            while read -r tool owner name version; do
+                if command -v "$tool" >/dev/null 2>&1 && "$tool" --version 2>/dev/null | grep -qF "$version"; then
+                    continue
+                fi
+                tmp="$(mktemp -d)"
+                got=""
+                for tag in "v$version" "$version"; do
+                    for asset in "$tool-$version-linux-x86_64.zip" "$tool-v$version-linux-x86_64.zip" "$tool-$version-linux.zip" "$tool-linux-x86_64.zip" "$tool-linux.zip"; do
+                        if curl -fsSL --max-time 120 -o "$tmp/tool.zip" "https://github.com/$owner/$name/releases/download/$tag/$asset" 2>/dev/null; then
+                            got=1
+                            break 2
+                        fi
+                    done
+                done
+                if [ -n "$got" ] &&
+                    python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$tmp/tool.zip" "$tmp/x" &&
+                    bin="$(find "$tmp/x" -type f -name "$tool" | head -1)" && [ -n "$bin" ] &&
+                    install -m 755 "$bin" "/usr/local/bin/$tool"; then
+                    :
+                else
+                    warn "$tool $version install failed (from $rokit)"
+                fi
+                rm -rf "$tmp"
+            done
+    done
 
     # A cloud clone leaves LFS files as pointer stubs; Godot imports a pointer as a broken asset.
     for attrs in "$ROOT"/*/.gitattributes; do

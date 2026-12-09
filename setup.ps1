@@ -82,7 +82,7 @@ if ($retiredRules) {
     Write-Host "Removed retired link: $code\.claude\rules"
 }
 
-$domains = 'web', 'games', 'apps'
+$domains = 'web', 'games', 'roblox', 'apps'
 
 Link-Item "$code\CLAUDE.md" "$wsRepo\CLAUDE.md" SymbolicLink
 
