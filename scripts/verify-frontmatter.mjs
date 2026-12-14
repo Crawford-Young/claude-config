@@ -113,6 +113,7 @@ const CAPS = {
     'workspace/CLAUDE.md': 7040,
     'workspace/web/CLAUDE.md': 6400,
     'workspace/games/CLAUDE.md': 7168,
+    'workspace/roblox/CLAUDE.md': 3328,
     'workspace/apps/CLAUDE.md': 2304,
     'workspace/cloud/CLAUDE.md': 2560,
   },

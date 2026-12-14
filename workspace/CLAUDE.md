@@ -17,6 +17,7 @@ Governs every project in this workspace. Stack rules live in the domain file; th
 |---|---|---|---|
 | `~/code/web/` | Web | Next.js (App Router), TypeScript, Tailwind, Radix+CVA, Vitest, Playwright, Vercel | [`web/CLAUDE.md`](./web/CLAUDE.md) |
 | `~/code/games/` | Games | Godot 4, GDScript, GUT | [`games/CLAUDE.md`](./games/CLAUDE.md) |
+| `~/code/roblox/` | Roblox | Rojo, Luau, Lune, StyLua, selene | [`roblox/CLAUDE.md`](./roblox/CLAUDE.md) |
 | `~/code/apps/` | Apps | Expo (React Native), Tauri v2, Jest+RNTL, Maestro | [`apps/CLAUDE.md`](./apps/CLAUDE.md) |
 
 Workspace infrastructure: `claude-config/` (this file's source, skills, agents, hooks, scripts — canonical home, junctioned into `~/code` and `~/.claude`), `docs/` (private: screenshots, harness-evolution archive).

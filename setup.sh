@@ -75,7 +75,7 @@ if [ -L "$CODE/.claude/rules" ]; then
     echo "Removed retired link: $CODE/.claude/rules"
 fi
 
-DOMAINS="web games apps"
+DOMAINS="web games roblox apps"
 
 link_item "$CODE/CLAUDE.md" "$WS/CLAUDE.md"
 
