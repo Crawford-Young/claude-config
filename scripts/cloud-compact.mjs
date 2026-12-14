@@ -11,7 +11,7 @@
  * cloud environment variable, and a repo's .claude/settings.json reaches single-repo sessions only.
  * Managed settings (/etc/claude-code/managed-settings.json on Linux) should reach every session
  * whatever its cwd, so setup-cloud.sh writes the window there before Claude starts. Unverified until
- * a fresh session's get_session shows effective_window 300000: server-managed settings, if sent,
+ * a fresh session's get_session shows effective_window 400000: server-managed settings, if sent,
  * would replace this file.
  *
  * Merges, never overwrites: every other key and env entry in the file stays. Exit 0 on every
@@ -24,8 +24,8 @@ import { isMain } from './lib.mjs';
 
 export const MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 
-/** Owner ruling: "never past 300k" (workspace/cloud/CLAUDE.md, Context). */
-export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' };
+/** Owner ruling 2026-12-14: a 400k auto-compact window in every session (was 300k). */
+export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' };
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

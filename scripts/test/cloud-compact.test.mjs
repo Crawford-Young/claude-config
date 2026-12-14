@@ -12,8 +12,8 @@ import { COMPACT_ENV, MANAGED_SETTINGS, mergeCompact } from '../cloud-compact.mj
 const SCRIPT = fileURLToPath(new URL('../cloud-compact.mjs', import.meta.url));
 const run = (file) => spawnHarness(SCRIPT, [file]);
 
-test('pins a 300k window in the Linux managed settings file', () => {
-  assert.deepEqual(COMPACT_ENV, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' });
+test('pins a 400k window in the Linux managed settings file', () => {
+  assert.deepEqual(COMPACT_ENV, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '400000' });
   assert.equal(MANAGED_SETTINGS, '/etc/claude-code/managed-settings.json');
 });
 

@@ -15,7 +15,7 @@
 #   5. context-gauge and subagent-budget wired into each checkout's .claude/settings.json,
 #      with the informational cloud bands 200k/250k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
 #      single-repo session reads it. Untracked: excluded; tracked: skip-worktree (#475).
-#   6. CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 merged into the managed settings, which every
+#   6. CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000 merged into the managed settings, which every
 #      session reads whatever its repos or model (scripts/cloud-compact.mjs).
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
