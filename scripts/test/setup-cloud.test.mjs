@@ -54,7 +54,7 @@ test('links ~/code and generates CLAUDE.md with only the attached domains', { sk
   assert.ok(!text.includes('# CLAUDE.md — Apps Domain Standards'));
   assert.ok(text.indexOf('# Cloud sessions') < text.indexOf('Universal Development Standards'));
   const managed = JSON.parse(readFileSync(join(s.base, 'etc', 'managed-settings.json'), 'utf8'));
-  assert.equal(managed.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '400000');
+  assert.equal(managed.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '300000');
 });
 
 test('a second run regenerates the same file; Tauri and Expo repos are apps', { skip }, () => {
