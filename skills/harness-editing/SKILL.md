@@ -30,6 +30,7 @@ The bar is principles 1 and 2 in `workspace/CLAUDE.md`'s Philosophy: least overh
 3. **Rare procedure or fact** → an on-demand doc, with a one-line pointer at the trigger that needs it.
 4. **Must hold on every turn** → a resident line in a CLAUDE.md. This is the last resort.
 
+- **A rule is `uplift` or `preference` by its cited reason.** An incident, A/B or audit count makes it `uplift`. A user ruling or decision makes it `preference`, which changes only on the owner's word. Reflect's ablation trial removes `uplift` lines only, because measuring a preference proves nothing (#494).
 - **Every resident line carries evidence or goes.** Evidence means a transcript count (`node scripts/audit.mjs`: invocations, blocks, $), a cited incident, or a measurement. Anything without evidence is a deletion candidate at the next trim.
 - **Every pinned tool, model or vendor choice carries `verified: YYYY-MM`.** A stale stamp gets re-checked against current docs, not trusted.
 - **Resident bytes are capped in CI** (#63). Growing past a cap means cutting elsewhere first.

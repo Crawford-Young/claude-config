@@ -16,11 +16,12 @@ node ~/code/claude-config/scripts/reflect-gather.mjs <session-name, or for a bat
 
 One payload: `audit.mjs --session <session-name> --with-agents` over every window carrying the unit's charge, legacy forms included (cost, depth, agents, skill reads, hook blocks), plus every agent run under those windows, each under its own charge (a batch director's issue agents), each repo's commits since the first window, and the open `debt` issues naming a file those commits touched. Name each debt issue to the user as a candidate for the next wave, so filed debt gets picked up instead of rotting. A window never named is invisible to it: say so instead of guessing. Add the issue thread (`gh issue view N --comments`) for wrong assumptions logged mid-unit.
 
-## 2. Answer three questions
+## 2. Answer four questions
 
 1. **What cost us time?**
 2. **What nearly shipped wrong?**
 3. **What should become a rule?**
+4. **What can we trial without?** Name one `uplift` harness line (`harness-editing`) this batch never needed, and run the next batch without it (say so in the continuation block). Restore it only if that batch hits the failure it names, because a rule never ablated is never shown to earn its tokens (#494, "building effective agents").
 
 **Evidence or delete:** every bullet cites a transcript (session id + what happened), an audit row, or a commit SHA. A bullet without one is dropped, not softened. An empty answer is fine.
 
