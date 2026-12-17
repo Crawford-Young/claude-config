@@ -566,7 +566,7 @@
    "kind": "script",
    "label": "qa.mjs",
    "file": "scripts/qa.mjs",
-   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384)."
+   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384); --changed scopes the test gate to changed files for worker inner loops (#494)."
   },
   {
    "id": "script:land",

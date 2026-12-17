@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 // qa.mjs — run a repo's quality gates with honest, compact output.
 //
-//   node qa.mjs [repo] [--gate <name>] [--list]
+//   node qa.mjs [repo] [--gate <name>] [--list] [--changed [base]]
+//
+// --changed [base] is the worker inner loop (#494): only the test gate runs, scoped to the files
+// changed against merge-base(base, HEAD) (base defaults to origin/main) plus uncommitted and
+// untracked ones. Vitest: `vitest related --run`; Jest: `jest --findRelatedTests`; node:test
+// marker repos: each changed scripts/test/*.test.mjs plus the test named after each changed
+// source (name match only: a changed source with no same-named test gets a NOTE line). Every other
+// gate prints a SKIP line. Changed code that no test covers is red, never green: nothing mapped exits 1
+// (0 when only non-code files changed), and a scoped vitest/jest run needs a "Tests N passed" line.
+// Put the repo before --changed (a following word is read as the base). The full gate, without
+// --changed, is what counts before a PR.
 //
 // Gates come from the repo itself: a justfile `check` recipe when present,
 // otherwise the package.json scripts among lint / typecheck / test / e2e,
@@ -20,7 +30,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import net from 'node:net';
-import { die, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
+import { die, git, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -33,7 +43,22 @@ async function main() {
     for (const g of gates) log(`${g.name}: ${g.cmd}`);
     process.exit(0);
   }
-  const wanted = args.gate ? gates.filter((g) => g.name === args.gate) : gates;
+  let wanted = args.gate ? gates.filter((g) => g.name === args.gate) : gates;
+  if (args.changed) {
+    let files;
+    try {
+      files = changedFiles(repo, typeof args.changed === 'string' ? args.changed : 'origin/main');
+    } catch (e) {
+      die(e.message);
+    }
+    const plan = scopeGates(repo, wanted, files);
+    if (plan.note) {
+      log(plan.note);
+      process.exit(plan.code);
+    }
+    for (const l of plan.skip) log(l);
+    wanted = plan.run;
+  }
   if (wanted.length === 0) die(args.gate ? `no gate named "${args.gate}" (have: ${gates.map((g) => g.name).join(', ')})` : `no gates discovered in ${repo}`);
 
   const lock = await acquireSuiteLock({ dir: lockDir(), repo });
@@ -276,6 +301,61 @@ export function discoverGates(repoPath) {
   return found;
 }
 
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const quoteAll = (files) => files.map((f) => `"${f}"`).join(' ');
+
+/** Files changed against merge-base(base, HEAD): committed, uncommitted and untracked, minus deleted ones. Throws when base is unknown. */
+export function changedFiles(repo, base) {
+  const mb = git(repo, ['merge-base', base, 'HEAD']);
+  if (mb.code !== 0) throw new Error(`--changed: cannot find a merge-base with "${base}" (${mb.err || 'unknown ref'}); the word after --changed is the base, so put the repo first: qa.mjs <repo> --changed [base]`);
+  // quotepath off: a non-ASCII name comes back as itself, not an octal-escaped quoted string.
+  const tracked = git(repo, ['-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', mb.out]);
+  const untracked = git(repo, ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard']);
+  if (tracked.code !== 0 || untracked.code !== 0) throw new Error(`--changed: git failed in ${repo}: ${tracked.err || untracked.err}`);
+  const all = [...tracked.out.split('\n'), ...untracked.out.split('\n')].filter(Boolean);
+  return [...new Set(all)].filter((f) => existsSync(join(repo, f)));
+}
+
+/**
+ * The --changed plan for `gates` and the changed `files`: { run: gates with a scoped cmd, skip: SKIP lines
+ * for every other gate, note: the one line to print instead when nothing can run, else null }.
+ */
+export function scopeGates(repo, gates, files) {
+  const testGate = gates.find((g) => g.name === 'test');
+  const none = (note, code = 0) => ({ run: [], skip: [], note, code });
+  if (!testGate) return none(`--changed: no runnable test mapping in ${basename(repo)} (gates: ${gates.map((g) => g.name).join(', ') || 'none'}); run the full gate`);
+  let cmd = null;
+  const unmapped = [];
+  if (testGate.cmd.startsWith('node --test ')) {
+    const wantTests = new Set();
+    for (const f of files) {
+      if (/\.test\.mjs$/.test(f) && f.startsWith('scripts/test/')) wantTests.add(f);
+      else if (/\.mjs$/.test(f)) {
+        const t = `scripts/test/${basename(f, '.mjs')}.test.mjs`;
+        if (existsSync(join(repo, t))) wantTests.add(t);
+        else unmapped.push(f);
+      }
+    }
+    if (wantTests.size) cmd = `node --test ${quoteAll([...wantTests].sort())}`;
+  } else {
+    const pkg = JSON.parse(readIfExists(join(repo, 'package.json')) || '{}');
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    const exec = isBunRepo(repo) ? 'bunx' : 'pnpm exec';
+    const code = files.filter((f) => CODE_FILE.test(f));
+    const flags = { vitest: 'related --run --passWithNoTests', jest: '--findRelatedTests --passWithNoTests' };
+    const runner = ['vitest', 'jest'].find((r) => deps[r]);
+    if (!runner) return none(`--changed: no runnable test mapping in ${basename(repo)} (no vitest or jest dependency); run the full gate`);
+    if (code.length) cmd = `${exec} ${runner} ${flags[runner]} ${quoteAll(code)}`;
+  }
+  if (!files.length) return none('--changed: no changed files; nothing to run');
+  // Code changed and no test runs: red, as a scoped vitest/jest run with no related test is. Docs-only: a note.
+  const codeChanged = files.some((f) => CODE_FILE.test(f));
+  if (!cmd) return none(`--changed: no test maps to the changed files (${files.length}; tests are matched by name, so a shared helper such as lib.mjs maps to none); not a pass: run the full gate`, codeChanged ? 1 : 0);
+  const skip = gates.filter((g) => g !== testGate).map((g) => `SKIP ${g.name} (--changed; full gate runs before PR)`);
+  if (unmapped.length) skip.push(`NOTE --changed: no test named after ${unmapped.join(', ')}; only the full gate covers ${unmapped.length === 1 ? 'it' : 'them'}`);
+  return { run: [{ name: 'test', cmd }], skip, note: null };
+}
+
 /** Console lines for a red gate, capped at 40. The stamps gate's whole output is its finding list (`<file>:<n> names …`), none of which says "fail"; other gates print only failure-looking lines. */
 export function failLines(gate, out) {
   const lines = out.split(/\r?\n/);
@@ -283,9 +363,17 @@ export function failLines(gate, out) {
   return keep.slice(0, 40);
 }
 
-/** Verdict for one gate run. A node --test gate that ran no tests (unmatched glob exits 0 with `tests 0`) fails, as in CI. */
+/**
+ * Verdict for one gate run. A node --test gate that ran no tests (unmatched glob exits 0 with `tests 0`) fails, as in CI.
+ * So does a --changed vitest/jest run with no "Tests N passed" line (--passWithNoTests exits 0): zero tests is never green.
+ */
 export function gateVerdict(gate, code, out) {
   if (code !== 0) return { ok: false };
+  // A positive signal, not a "none found" string (vitest 5 says "No affected test files found"): vitest
+  // prints ` Tests  3 passed (3)`, jest `Tests:       1 passed, 1 total`.
+  if (gate.cmd.includes('--passWithNoTests') && !/^\s*Tests:?\s+.*?\b[1-9]\d*\s+(?:passed|total)\b/m.test(out)) {
+    return { ok: false, reason: 'no "Tests N passed" line with N>=1: no test related to the changed files ran; not a pass, run the full gate' };
+  }
   if (gate.cmd.startsWith('node --test ')) {
     // Same pattern as ci.yml: spec reporter prints `ℹ tests N`, TAP prints `# tests N`.
     if (!/^(?:ℹ|#) tests [1-9]/m.test(out)) return { ok: false, reason: 'no "tests N" line with N>=1 in output — nothing ran' };
