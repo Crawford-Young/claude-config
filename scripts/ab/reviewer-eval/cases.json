@@ -7,6 +7,15 @@
     "diffLines": 500,
     "source": "one fresh sonnet reviewer run on a ~500-line PR, 2026-12-17; opus takes the same token prior"
   },
+  "eval": {
+    "$comment": "reviewer-eval.mjs: each case runs runsPerArm rounds per arm. Estimate per round = prior x max(diffLines / prior.diffLines, floor); $ = tokens x usdPerMtok. usdPerMtok is a blended rate, assumed (unverified) at 3x the model's input price per Mtok (sonnet $3, opus $5): a session re-reads its context each turn and the prior counts the final context once. capUsd is claude's --max-budget-usd per round, so the worst case is rounds x capUsd.",
+    "runsPerArm": 3,
+    "floor": 0.5,
+    "arms": {
+      "sonnet": { "model": "sonnet", "usdPerMtok": 9, "capUsd": 2 },
+      "opus": { "model": "opus", "usdPerMtok": 15, "capUsd": 4 }
+    }
+  },
   "cases": [
     {
       "id": "pr491",
