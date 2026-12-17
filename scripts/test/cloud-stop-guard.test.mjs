@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
@@ -150,10 +150,39 @@ test('a branch outside claude/: allow even when dirty', () => {
   allowed(stop(work));
 });
 
-test('not a git directory: allow', () => {
+test('not a git directory: allow, and nothing is written to the hook error log', () => {
   const dir = tempDir('cloud-stop-guard-plain-');
   mkdirSync(join(dir, 'sub'));
-  allowed(stop(join(dir, 'sub')));
+  const home = tempDir('cloud-stop-guard-home-');
+  const sub = join(dir, 'sub');
+  const r = spawnHarness(HOOK, [], { home, cwd: sub, env: CLOUD, input: JSON.stringify({ hook_event_name: 'Stop', cwd: sub }) });
+  allowed({ code: r.status, stdout: r.stdout, stderr: r.stderr });
+  const log = join(home, '.claude', 'hook-errors.log');
+  assert.equal(existsSync(log) ? readFileSync(log, 'utf8') : '', '');
+});
+
+test('unborn claude/ branch: untracked files still block, and a clean one allows', () => {
+  const dir = tempDir('cloud-stop-guard-unborn-');
+  git(dir, 'init', '-q', '-b', 'claude/new');
+  allowed(stop(dir));
+  writeFileSync(join(dir, 'a.txt'), 'a\n');
+  assert.match(blocked(stop(dir)), /untracked[\s\S]*a\.txt/i);
+});
+
+test('unborn claude/ branch: a staged file blocks', () => {
+  const dir = tempDir('cloud-stop-guard-unborn-staged-');
+  git(dir, 'init', '-q', '-b', 'claude/new');
+  writeFileSync(join(dir, 'b.txt'), 'b\n');
+  git(dir, 'add', 'b.txt');
+  assert.match(blocked(stop(dir)), /b\.txt/);
+});
+
+test('the block reason names the real branch', () => {
+  const { work } = fixture('claude/real-name');
+  writeFileSync(join(work, 'a.txt'), 'changed\n');
+  const reason = blocked(stop(work));
+  assert.match(reason, /git push -u origin claude\/real-name/);
+  assert.doesNotMatch(reason, /<branch>/);
 });
 
 test('not a cloud session: allow even when dirty', () => {
