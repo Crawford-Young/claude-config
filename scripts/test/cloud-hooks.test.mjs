@@ -28,10 +28,10 @@ test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget
   assert.equal(hookCommand(HOOKS, 'context-gauge'), gauge);
 });
 
-test('cloud bands: informational 200k/250k, block far above any window, as env strings', () => {
+test('cloud bands: informational 145k/155k, block far above any window, as env strings', () => {
   assert.deepEqual(CLOUD_ENV, {
-    CLAUDE_CTX_NUDGE: '200000',
-    CLAUDE_CTX_WARN: '250000',
+    CLAUDE_CTX_NUDGE: '145000',
+    CLAUDE_CTX_WARN: '155000',
     CLAUDE_CTX_BLOCK: '100000000',
     CLAUDE_CTX_CLOUD: '1',
   });

@@ -13,10 +13,11 @@
 #      for any cwd under <root>.
 #   4. Toolchains the attached repos need: just, Godot (games), Git LFS objects.
 #   5. context-gauge and subagent-budget wired into each checkout's .claude/settings.json,
-#      with the informational cloud bands 200k/250k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
+#      with the informational cloud bands 145k/155k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
 #      single-repo session reads it. Untracked: excluded; tracked: skip-worktree (#475).
-#   6. CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000 merged into the managed settings, which every
-#      session reads whatever its repos or model (scripts/cloud-compact.mjs).
+#   6. Auto-compact window 200000: modelSettings.<id>.autoCompactWindow merged into
+#      ~/.claude/settings.json (the file a live session was seen to read) and CLAUDE_CODE_AUTO_COMPACT_WINDOW
+#      into the managed settings (scripts/cloud-compact.mjs). A session re-runs it itself.
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4 (tests).
@@ -152,7 +153,8 @@ if [ "${SETUP_CLOUD_SKIP_TOOLCHAINS:-}" != "1" ]; then
 fi
 
 # --- 5. context hooks ---
-# A cloud session reads no ~/.claude/settings.json, only the repo's own .claude/settings.json.
+# The hooks go in the repo's own .claude/settings.json (a single-repo session reads it). A session
+# also reads ~/.claude/settings.json (2026-12-17 evidence, step 6), but hooks there would reach every repo.
 for dir in "$ROOT"/*/; do
     dir="${dir%/}"
     [ -e "$dir/.git" ] || continue
@@ -160,8 +162,8 @@ for dir in "$ROOT"/*/; do
 done
 
 # --- 6. auto-compact window ---
-# The Settings value never reached a session (effective_window 980k, model-default); managed
-# settings reach every session, single- or multi-repo, any model (scripts/cloud-compact.mjs).
+# The Settings value never reached a session (effective_window 980k, model-default). Containers
+# outlive setup, so a session re-runs cloud-compact.mjs itself (owner ruling 2026-12-17).
 # SETUP_CLOUD_MANAGED_SETTINGS redirects the file (tests).
 node "$REPO/scripts/cloud-compact.mjs" ${SETUP_CLOUD_MANAGED_SETTINGS:+"$SETUP_CLOUD_MANAGED_SETTINGS"} >/dev/null ||
     warn "cloud-compact failed"
