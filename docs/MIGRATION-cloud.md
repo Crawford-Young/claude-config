@@ -28,7 +28,7 @@ claude-config is public, so a session that didn't attach it still gets a read-on
 2. Runs `setup.sh`: skills, agents, rules and reference docs link exactly as on a local machine.
 3. Generates `<root>/CLAUDE.md` from `workspace/cloud/CLAUDE.md` (the cloud rules, first so they win), the universal file, the domain file of each domain present (Godot project → games, Tauri or Expo → apps, other `package.json` → web) and `skills/INDEX.md`. Claude Code loads it for any cwd under the root, so the index needs no SessionStart hook.
 4. Installs what the attached repos need: `just`, Godot 4.7.1 when a games repo is attached, and Git LFS objects (a cloud clone leaves pointer stubs).
-5. Wires `context-gauge` and `subagent-budget`, with the cloud bands, into each checkout's `.claude/settings.json`, untracked or tracked (`scripts/cloud-hooks.mjs`, section 6).
+5. Wires `context-gauge` and `subagent-budget` (with the cloud bands) and the `cloud-stop-guard` Stop hook into each checkout's `.claude/settings.json`, untracked or tracked (`scripts/cloud-hooks.mjs`, section 6).
 6. Merges `autoCompactWindow` 200000 into `~/.claude/settings.json` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` into `/etc/claude-code/managed-settings.json` (`scripts/cloud-compact.mjs`, section 6).
 
 It takes about 7 s with all 15 repos attached and never fails the session: each step warns and moves on.
@@ -58,7 +58,7 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 | One director, agents spawn agents (depth 5) | One company director, one repo-director session per repo, in-session workers under each (`skills/agent-factory/cloud-company.md`). Subagent depth is 1; session nesting limit is 8 | Platform limit; user ruling 2026-12-02 |
 | Continuation = pasted prompt into a fresh window | Same prompt, as the first message of a new cloud session | Unchanged in substance |
 | `/rename`, statusline, WinRT toast | Session title in the app, no statusline, phone push notifications | Platform |
-| Hooks enforce the must-hold rules | `context-gauge` and `subagent-budget` run in single-repo sessions, at wider cloud bands; no other harness hook runs (section 6) | A session reads only its repo's `.claude/settings.json`; the rest are not ported yet |
+| Hooks enforce the must-hold rules | `context-gauge` and `subagent-budget` run in single-repo sessions, at wider cloud bands, plus `cloud-stop-guard`; no other harness hook runs (section 6) | A session reads only its repo's `.claude/settings.json`; the rest are not ported yet |
 | `.env.local` with real credentials | None; placeholder env only (decision 6) | Environment variables are stored in plain text |
 | Scheduled local tasks | Cloud scheduled tasks (the daily tech update already is one) | — |
 
@@ -90,12 +90,13 @@ These depend on the terminal CLI or the machine itself. Each needs a call, not a
 
 ## 6. Hooks (phase 2, partly built)
 
-Only `context-gauge` and `subagent-budget` run in cloud. The rules the other hooks enforce are prose in `workspace/cloud/CLAUDE.md` until ported.
+Only `context-gauge`, `subagent-budget` and `cloud-stop-guard` run in cloud. The rules the other hooks enforce are prose in `workspace/cloud/CLAUDE.md` until ported.
 
 | Hook | Cloud fate |
 |---|---|
 | `bash-guard` | Needs a cloud mode: branch push free, PR create and merge recognised as `gh api .../pulls` and `.../merge` writes, approval read from a cloud transcript (record shape unverified). `git add -A` and `.env` rules port as they are |
 | `context-gauge`, `subagent-budget` | Ported (#473). `setup-cloud.sh` step 5 runs `scripts/cloud-hooks.mjs` per checkout, which merges both hooks and the cloud bands into `<repo>/.claude/settings.json`: untracked, it is listed in `.git/info/exclude`; tracked (metroduel), it is merged in the working copy and marked skip-worktree (#475). Single-repo sessions only. The context cap in cloud is auto-compact; these hooks only inform, and multi-repo sessions and project threads read no hooks, so they get no notes |
+| `cloud-stop-guard` | Cloud-only (#494). Blocks a turn's end once when a `claude/*` branch has uncommitted tracked changes or unpushed commits; allows on `stop_hook_active`, fails open. Wired by the same `scripts/cloud-hooks.mjs` pass |
 | `agent-model-guard`, `fable-clearance-grant`, `pre/post-model-switch` | The model is picked in the app per session; the `FABLE OK` gate has no switch event to hook (decision 3) |
 | `session-start` | Index now comes from the generated `CLAUDE.md`; the in-progress issue list needs `gh api search/issues` |
 | `agent-name-guard`, `active-repo`, `browser-gate`, `notification-toast`, strate receiver | Drop: no tree, no statusline, no local Chrome, no toast, no strate |
@@ -111,7 +112,7 @@ Only `context-gauge` and `subagent-budget` run in cloud. The rules the other hoo
 ## 7. Decisions
 
 1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02. Push is free, routine PRs merge unasked, held classes (design, data model, new dependency or public API, auth/payments/secrets, beyond Done-when) wait for the user. Open under it: are the three classes past design and data model the right list.
-3. **Hooks.** `context-gauge` and `subagent-budget` are ported (section 6). Port `bash-guard` (cloud mode) next, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
+3. **Hooks.** `context-gauge`, `subagent-budget` and `cloud-stop-guard` are ported (section 6). Port `bash-guard` (cloud mode) next, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
 4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
 5. **Claude usage card.** Retire it, or keep it and accept zeros.
 6. **Live-data work.** How a cloud session reaches Neon or Atlas: a per-session Neon branch via an API key saved as a network secret, or that work stays on the machine.
