@@ -41,3 +41,4 @@ Rules:
 - Treat a zero-output death with a session-limit message as infra, not failure — re-dispatch once after the limit resets.
 - Fix the brief before escalating a sonnet implementer on a scoped harness task — its redos there traced to the brief or the agent def, not to capability.
 - A fix-round message restates red→green — a brief saying only "same scope, same gates" let a sonnet implementer skip the red step.
+- After 2 review rounds that FAIL on the same finding class, escalate to the director (the user, at the top) instead of dispatching a 3rd fix round — a repeat means the brief or the plan is wrong, not the implementer (#494).
