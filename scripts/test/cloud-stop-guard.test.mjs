@@ -169,6 +169,14 @@ test('unborn claude/ branch: untracked files still block, and a clean one allows
   assert.match(blocked(stop(dir)), /untracked[\s\S]*a\.txt/i);
 });
 
+test('unborn claude/ branch: a staged file blocks', () => {
+  const dir = tempDir('cloud-stop-guard-unborn-staged-');
+  git(dir, 'init', '-q', '-b', 'claude/new');
+  writeFileSync(join(dir, 'b.txt'), 'b\n');
+  git(dir, 'add', 'b.txt');
+  assert.match(blocked(stop(dir)), /b\.txt/);
+});
+
 test('the block reason names the real branch', () => {
   const { work } = fixture('claude/real-name');
   writeFileSync(join(work, 'a.txt'), 'changed\n');
