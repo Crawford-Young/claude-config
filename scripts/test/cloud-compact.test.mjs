@@ -93,3 +93,17 @@ test('CLI with a broken user file warns, leaves it, still pins managed, exits 0'
   assert.equal(readFileSync(user, 'utf8'), '{ nope');
   assert.deepEqual(JSON.parse(readFileSync(managed, 'utf8')), { env: COMPACT_ENV });
 });
+
+test('CLI creates a missing user settings file and its directory', () => {
+  const user = join(tempDir('cloud-compact-user-'), '.claude', 'settings.json');
+  const r = run(join(tempDir('cloud-compact-'), 'managed-settings.json'), user);
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(readFileSync(user, 'utf8'));
+  for (const id of claudeModelIds()) assert.equal(got.modelSettings[id].autoCompactWindow, 150000);
+});
+
+test('mergeModelWindow rejects non-object settings and model entries', () => {
+  assert.throws(() => mergeModelWindow(null, ['a']), /settings is not a JSON object/);
+  assert.throws(() => mergeModelWindow([], ['a']), /settings is not a JSON object/);
+  assert.throws(() => mergeModelWindow({ modelSettings: { a: 5 } }, ['a']), /modelSettings\.a is not an object/);
+});

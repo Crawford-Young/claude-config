@@ -30,8 +30,8 @@ test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget
 
 test('cloud bands: informational 200k/250k, block far above any window, as env strings', () => {
   assert.deepEqual(CLOUD_ENV, {
-    CLAUDE_CTX_NUDGE: '135000',
-    CLAUDE_CTX_WARN: '145000',
+    CLAUDE_CTX_NUDGE: '105000',
+    CLAUDE_CTX_WARN: '112000',
     CLAUDE_CTX_BLOCK: '100000000',
     CLAUDE_CTX_CLOUD: '1',
   });
