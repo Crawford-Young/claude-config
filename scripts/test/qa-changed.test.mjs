@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir, isolatedEnv } from './_spawn.mjs';
-import { changedFiles, discoverGates, scopeGates } from '../qa.mjs';
+import { changedFiles, discoverGates, gateVerdict, scopeGates } from '../qa.mjs';
 
 const qaScript = join(dirname(fileURLToPath(import.meta.url)), '..', 'qa.mjs');
 
@@ -80,7 +80,25 @@ test('node:test marker repo: a changed test runs itself, a changed source runs i
   });
   const p = scope(r, ['scripts/test/a.test.mjs', 'scripts/foo.mjs', 'hooks/hk.mjs', 'scripts/nothere.mjs']);
   assert.deepEqual(p.run.map((g) => g.cmd), ['node --test "scripts/test/a.test.mjs" "scripts/test/foo.test.mjs" "scripts/test/hk.test.mjs"']);
-  assert.deepEqual(p.skip, [SKIP('frontmatter')]);
+  assert.deepEqual(p.skip, [SKIP('frontmatter'), 'NOTE --changed: no test named after scripts/nothere.mjs; only the full gate covers it']);
+});
+
+test('node:test marker repo: a shared helper (lib.mjs, a test helper) maps to no test and the note says it is not a pass', () => {
+  const r = repo({ 'scripts/test/a.test.mjs': '', 'scripts/lib.mjs': '', 'scripts/test/_spawn.mjs': '' });
+  const p = scope(r, ['scripts/lib.mjs', 'scripts/test/_spawn.mjs']);
+  assert.deepEqual(p.run, []);
+  assert.match(p.note, /matched by name.*not a pass: run the full gate/);
+});
+
+test('gateVerdict: a scoped vitest/jest run that found no related test is red, not green', () => {
+  const v = { name: 'test', cmd: 'pnpm exec vitest related --run --passWithNoTests "src/a.ts"' };
+  assert.equal(gateVerdict(v, 0, 'No test files found, exiting with code 0').ok, false);
+  assert.match(gateVerdict(v, 0, 'No test files found, exiting with code 0').reason, /not a pass/);
+  const j = { name: 'test', cmd: 'pnpm exec jest --findRelatedTests --passWithNoTests "a.tsx"' };
+  assert.equal(gateVerdict(j, 0, 'No tests found, exiting with code 0').ok, false);
+  assert.equal(gateVerdict(v, 0, ' Test Files  1 passed (1)').ok, true);
+  // The full gate has no --passWithNoTests, so its own output text is not read this way.
+  assert.equal(gateVerdict({ name: 'test', cmd: 'pnpm test' }, 0, 'No tests found').ok, true);
 });
 
 test('no runnable mapping gives a one-line note and nothing to run', () => {
@@ -112,6 +130,14 @@ test('changedFiles: committed since the merge-base, uncommitted and untracked fi
 test('changedFiles: an unknown base is an error naming it', () => {
   const r = gitRepo({ 'a.txt': 'a' });
   assert.throws(() => changedFiles(r, 'origin/nope'), /origin\/nope/);
+  assert.throws(() => changedFiles(r, '.'), /put the repo first/);
+});
+
+test('changedFiles: a non-ASCII path comes back as itself', () => {
+  const r = gitRepo({ 'a.txt': 'a' });
+  mkdirSync(join(r, 'sé ç'));
+  writeFileSync(join(r, 'sé ç', 'z.mjs'), 'z');
+  assert.deepEqual(changedFiles(r, 'origin/main'), ['sé ç/z.mjs']);
 });
 
 test('CLI --changed: runs only the mapped node:test file, SKIPs the rest, keeps EXIT: and the lock', () => {

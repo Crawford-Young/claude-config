@@ -21,7 +21,7 @@ One payload: `audit.mjs --session <session-name> --with-agents` over every windo
 1. **What cost us time?**
 2. **What nearly shipped wrong?**
 3. **What should become a rule?**
-4. **What can we trial without?** Name one `uplift` harness line (`harness-editing`) this batch never needed, and run the next batch without it (say so in the continuation block). Restore it only if that batch hits the failure it names, because a rule never ablated is never shown to earn its tokens (#494, "building effective agents").
+4. **What can we trial without?** Name one `uplift` harness line (`harness-editing`) this batch never needed, never a hook-enforced rule or a limit on an irreversible or outward-facing action, and run the next batch without it (say so in the continuation block). Restore it only if that batch hits the failure it names, because a rule never ablated is never shown to earn its tokens (#494, "building effective agents").
 
 **Evidence or delete:** every bullet cites a transcript (session id + what happened), an audit row, or a commit SHA. A bullet without one is dropped, not softened. An empty answer is fine.
 
