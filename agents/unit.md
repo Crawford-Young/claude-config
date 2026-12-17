@@ -40,7 +40,7 @@ Read the issue (`gh issue view <N> -R <owner>/<repo>`) and the rules file your b
 ## Fix rounds
 
 - On a reviewer NEEDS-FIX (VERDICT: FAIL), send only its listed items to a worker — the same one inside the resume bounds, else a fresh one — and restate red→green in the message, because new scope in a fix round outgrows the worker and a brief saying only "same scope" let an implementer skip the red step.
-- After the third NEEDS-FIX on one brief, stop and hand back `NOT READY` with the open findings, because a fourth round is a plan or brief defect the director has to see.
+- After 2 FAIL rounds on the same finding class (`agents/ROUTING.md`, #494), stop and hand back `NOT READY` with the open findings, because a third fix round is a plan or brief defect your director has to see; the director may choose to ship the regression-free subset.
 - Send a finding that is in a tester's test (weak, wrong or missing assertion) to a tester — the same one inside the resume bounds, else a fresh one with a new role label (`test-2`) — which fixes the test and reports the new red/green; go back to the implementer only if the fixed test goes red against the implementation, because an implementer that edits its tests grades its own work.
 - Escalate a capability-shaped failure per `agents/ROUTING.md` (fresh dispatch, stronger model), never a warm resume.
 

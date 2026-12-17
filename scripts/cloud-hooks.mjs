@@ -45,7 +45,7 @@ export const SETTINGS_REL = '.claude/settings.json';
  * effective window on Claude Code 2.1.352, and above the ~92k a director sits at right after a
  * compaction, measured 2026-12-17) and BLOCK sits far above any window and never fires.
  * Subagent-budget lines stay at their defaults. CLAUDE_CTX_CLOUD switches context-gauge's texts
- * to "auto-compact will run".
+ * to "auto-compact will run" and also enables cloud-stop-guard, which does nothing without it.
  */
 export const CLOUD_ENV = {
   CLAUDE_CTX_NUDGE: '125000',
