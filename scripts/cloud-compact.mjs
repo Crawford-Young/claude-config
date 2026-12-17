@@ -1,26 +1,37 @@
 #!/usr/bin/env node
 /**
- * cloud-compact.mjs — pins the auto-compact window in every cloud session, every model.
+ * cloud-compact.mjs — pins the auto-compact window to 150000 for every Claude model. A session runs
+ * it itself, at any time (idempotent, one output line):
  *
- *   node scripts/cloud-compact.mjs [managedSettingsFile]
+ *   node ~/code/claude-config/scripts/cloud-compact.mjs [managedSettingsFile]
  *
- * Why this file: the owner's Settings value for CLAUDE_CODE_AUTO_COMPACT_WINDOW (2026-12-04, "for
- * all models") never reached a session. Every session checked on 2026-12-04 and 2026-12-05 reported
- * `effective_window` 980000, source `model-default`, while an Opus session's context is 400k, so
- * auto-compact could never fire before the window filled. update_environment refuses the name as a
- * cloud environment variable, and a repo's .claude/settings.json reaches single-repo sessions only.
- * Managed settings (/etc/claude-code/managed-settings.json on Linux) should reach every session
- * whatever its cwd, so setup-cloud.sh writes the window there before Claude starts. Unverified until
- * a fresh session's get_session shows effective_window 150000: server-managed settings, if sent,
- * would replace this file.
+ * Owner ruling 2026-12-17: "using the auto compact command is not reliable. sessions are going to
+ * have to do that themselves whether through setup script or something else".
  *
- * Merges, never overwrites: every other key and env entry in the file stays. Exit 0 on every
- * outcome: a broken bootstrap must not block a session.
+ * Primary path: `modelSettings.<id>.autoCompactWindow` in the user settings file
+ * (~/.claude/settings.json, or $CLOUD_COMPACT_USER_SETTINGS), for each `claude-*` id in
+ * scripts/prices.json. Evidence (live session, 2026-12-17): the owner's `/autocompact 300000` wrote
+ * exactly that key, and get_session showed autocompact_state {effective_window 280000, source
+ * "settings"}, so a cloud session does read ~/.claude/settings.json and picks a change up live.
+ *
+ * Second path: env CLAUDE_CODE_AUTO_COMPACT_WINDOW in the managed settings
+ * (/etc/claude-code/managed-settings.json). It has never been verified to reach a session, and
+ * that file does not exist in the 2026-12-17 container (setup ran 2026-12-03; containers outlive it).
+ * The owner's Settings value (2026-12-04) never reached a session either (effective_window 980000,
+ * source model-default).
+ *
+ * Merges, never overwrites: every other key, model and hook stays. Exit 0 on every outcome: a broken
+ * bootstrap must not block a session.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { isMain } from './lib.mjs';
+
+export const COMPACT_WINDOW = 150000;
+export const PRICES_FILE = join(dirname(fileURLToPath(import.meta.url)), 'prices.json');
 
 export const MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 
@@ -45,23 +56,76 @@ export function mergeCompact(settings) {
   return { settings: out, changed };
 }
 
-/** Merge into `file`, creating it and its directory when absent → 'written' | 'unchanged'. */
-export function pinCompact(file) {
-  const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  const { settings, changed } = mergeCompact(current);
-  if (!changed) return 'unchanged';
+/** Claude model ids priced in prices.json: the models a session can run. */
+export function claudeModelIds(pricesFile = PRICES_FILE) {
+  const { models } = JSON.parse(readFileSync(pricesFile, 'utf8'));
+  return Object.keys(models).filter((id) => id.startsWith('claude-'));
+}
+
+/** `settings` with modelSettings.<id>.autoCompactWindow set for each id → { settings, changed }. Pure. */
+export function mergeModelWindow(settings, ids, window = COMPACT_WINDOW) {
+  if (!isObject(settings)) throw new Error('settings is not a JSON object');
+  if (settings.modelSettings !== undefined && !isObject(settings.modelSettings)) {
+    throw new Error('settings.modelSettings is not an object');
+  }
+  const out = structuredClone(settings);
+  out.modelSettings = { ...(out.modelSettings ?? {}) };
+  let changed = false;
+  for (const id of ids) {
+    if (out.modelSettings[id] !== undefined && !isObject(out.modelSettings[id])) {
+      throw new Error(`settings.modelSettings.${id} is not an object`);
+    }
+    const entry = { ...(out.modelSettings[id] ?? {}) };
+    if (entry.autoCompactWindow !== window) {
+      entry.autoCompactWindow = window;
+      out.modelSettings[id] = entry;
+      changed = true;
+    }
+  }
+  return { settings: out, changed };
+}
+
+function writeJson(file, settings) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
   writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`);
   renameSync(tmp, file);
+}
+
+function pin(file, merge) {
+  const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const { settings, changed } = merge(current);
+  if (!changed) return 'unchanged';
+  writeJson(file, settings);
   return 'written';
 }
 
+/** Merge COMPACT_ENV into the managed `file`, creating it when absent → 'written' | 'unchanged'. */
+export function pinCompact(file) {
+  return pin(file, mergeCompact);
+}
+
+/** Merge the per-model window into the user settings `file` → 'written' | 'unchanged'. */
+export function pinUserSettings(file, ids = claudeModelIds()) {
+  return pin(file, (s) => mergeModelWindow(s, ids));
+}
+
+export const userSettingsPath = () =>
+  process.env.CLOUD_COMPACT_USER_SETTINGS || join(homedir(), '.claude', 'settings.json');
+
 if (isMain(import.meta.url)) {
-  const file = process.argv[2] ?? MANAGED_SETTINGS;
-  try {
-    console.log(`cloud-compact: ${pinCompact(file)} ${file}`);
-  } catch (err) {
-    console.error(`cloud-compact: WARNING: ${file} left alone: ${err.message}`);
+  const userFile = userSettingsPath();
+  const managed = process.argv[2] ?? MANAGED_SETTINGS;
+  const parts = [];
+  for (const [label, file, fn] of [
+    ['user', userFile, () => pinUserSettings(userFile)],
+    ['managed', managed, () => pinCompact(managed)],
+  ]) {
+    try {
+      parts.push(`${label} ${fn()} ${file}`);
+    } catch (err) {
+      parts.push(`${label} skipped ${file} (${err.message})`);
+    }
   }
+  console.log(`cloud-compact: autoCompactWindow ${COMPACT_WINDOW}: ${parts.join('; ')}`);
 }

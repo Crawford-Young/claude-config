@@ -21,7 +21,7 @@ function sandbox(siblings) {
   const repo = join(root, 'claude-config');
   mkdirSync(repo, { recursive: true });
   mkdirSync(home);
-  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs']) {
+  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs', 'scripts/prices.json']) {
     cpSync(join(SRC, item), join(repo, item), { recursive: true });
   }
   for (const [name, marker] of Object.entries(siblings)) {

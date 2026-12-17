@@ -626,7 +626,7 @@
    "summary": "Called by setup-cloud.sh per checkout (#473): merges context-gauge (UserPromptSubmit, PostToolUse) and subagent-budget (PreToolUse) into the checkout's .claude/settings.json, the only settings file a single-repo cloud session reads: untracked, it lists it in .git/info/exclude; tracked (#475), it marks it skip-worktree.",
    "rules": [
     "Merges, never overwrites; a rerun adds nothing",
-    "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 120k/140k/100M (owner ruling 2026-12-04: no block, compact don't hand off), and CLAUDE_CTX_CLOUD so context-gauge says auto-compact will run",
+    "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 135k/145k/100M (owner ruling 2026-12-04: no block, compact don't hand off), and CLAUDE_CTX_CLOUD so context-gauge says auto-compact will run",
     "A tracked settings.json that differs from HEAD, a sparse checkout, or a malformed file is left alone with a warning",
     "Informational only (auto-compact is the cap); multi-repo sessions and project threads read no hooks, so they get no notes"
    ]
@@ -636,7 +636,7 @@
    "kind": "script",
    "label": "cloud-compact.mjs",
    "file": "scripts/cloud-compact.mjs",
-   "summary": "Called by setup-cloud.sh step 6: merges CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000 into /etc/claude-code/managed-settings.json, which every cloud session should read (unverified until a fresh session's get_session shows 150000) whatever its repos or model (owner ruling 2026-12-05; the Settings value never reached a session).",
+   "summary": "Run by setup-cloud.sh step 6 and by any session itself (owner ruling 2026-12-17): merges modelSettings.<id>.autoCompactWindow=150000 for every claude-* id in prices.json into ~/.claude/settings.json (a live session reads it), plus CLAUDE_CODE_AUTO_COMPACT_WINDOW=150000 into /etc/claude-code/managed-settings.json (never verified).",
    "rules": [
     "Merges, never overwrites; a rerun writes nothing",
     "Malformed JSON is left alone with a warning, exit 0"
