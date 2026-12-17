@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * cloud-compact.mjs — pins the auto-compact window to 150000 for every Claude model. A session runs
+ * cloud-compact.mjs — pins the auto-compact window to 200000 for every Claude model. A session runs
  * it itself, at any time (idempotent, one output line):
  *
  *   node ~/code/claude-config/scripts/cloud-compact.mjs [managedSettingsFile]
@@ -30,13 +30,13 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './lib.mjs';
 
-export const COMPACT_WINDOW = 150000;
+export const COMPACT_WINDOW = 200000;
 export const PRICES_FILE = join(dirname(fileURLToPath(import.meta.url)), 'prices.json');
 
 export const MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 
-/** Owner rulings: "never past 300k"; 2026-12-17: directors compact around 150k (#489). */
-export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '150000' };
+/** Owner rulings: "never past 300k"; 2026-12-17: directors compact under 200k (#489; 150000 compacted at 117k, three times in six minutes, measured 2026-12-17). */
+export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

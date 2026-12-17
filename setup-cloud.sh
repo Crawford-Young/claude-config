@@ -13,9 +13,9 @@
 #      for any cwd under <root>.
 #   4. Toolchains the attached repos need: just, Godot (games), Git LFS objects.
 #   5. context-gauge and subagent-budget wired into each checkout's .claude/settings.json,
-#      with the informational cloud bands 105k/112k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
+#      with the informational cloud bands 145k/155k (no block) in its env (scripts/cloud-hooks.mjs, #473): a
 #      single-repo session reads it. Untracked: excluded; tracked: skip-worktree (#475).
-#   6. Auto-compact window 150000: modelSettings.<id>.autoCompactWindow merged into
+#   6. Auto-compact window 200000: modelSettings.<id>.autoCompactWindow merged into
 #      ~/.claude/settings.json (the file a live session was seen to read) and CLAUDE_CODE_AUTO_COMPACT_WINDOW
 #      into the managed settings (scripts/cloud-compact.mjs). A session re-runs it itself.
 #

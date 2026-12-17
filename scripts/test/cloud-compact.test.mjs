@@ -1,5 +1,5 @@
 // node --test scripts/test/cloud-compact.test.mjs
-// cloud-compact.mjs pins the 150k auto-compact window: modelSettings.<id>.autoCompactWindow in the
+// cloud-compact.mjs pins the 200k auto-compact window: modelSettings.<id>.autoCompactWindow in the
 // user settings (primary) and CLAUDE_CODE_AUTO_COMPACT_WINDOW in managed settings. Merges are pure;
 // the CLI runs against throwaway files in a temp HOME, never the real ~/.claude.
 import test from 'node:test';
@@ -14,8 +14,8 @@ const SCRIPT = fileURLToPath(new URL('../cloud-compact.mjs', import.meta.url));
 const run = (file, user = join(tempDir('cloud-compact-user-'), 'settings.json')) =>
   spawnHarness(SCRIPT, [file], { env: { CLOUD_COMPACT_USER_SETTINGS: user } });
 
-test('pins a 150k window in the Linux managed settings file', () => {
-  assert.deepEqual(COMPACT_ENV, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '150000' });
+test('pins a 200k window in the Linux managed settings file', () => {
+  assert.deepEqual(COMPACT_ENV, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' });
   assert.equal(MANAGED_SETTINGS, '/etc/claude-code/managed-settings.json');
 });
 
@@ -59,7 +59,7 @@ test('mergeModelWindow keeps other keys and models and is pure', () => {
   assert.ok(changed);
   assert.deepEqual(settings, {
     hooks: { Stop: [] },
-    modelSettings: { a: { autoCompactWindow: 150000, other: 1 }, b: { autoCompactWindow: 150000 }, z: { keep: true } },
+    modelSettings: { a: { autoCompactWindow: 200000, other: 1 }, b: { autoCompactWindow: 200000 }, z: { keep: true } },
   });
   assert.equal(input.modelSettings.a.autoCompactWindow, 300000);
   assert.equal(mergeModelWindow(settings, ['a', 'b']).changed, false);
@@ -79,7 +79,7 @@ test('CLI merges the user settings, prints one line, and is idempotent', () => {
   const got = JSON.parse(readFileSync(user, 'utf8'));
   assert.deepEqual(got.hooks, { Stop: [] });
   assert.equal(got.modelSettings['claude-opus-5-5'].x, 1);
-  for (const id of claudeModelIds()) assert.equal(got.modelSettings[id].autoCompactWindow, 150000);
+  for (const id of claudeModelIds()) assert.equal(got.modelSettings[id].autoCompactWindow, 200000);
   assert.match(run(managed, user).stdout, /user unchanged/);
 });
 
@@ -99,7 +99,7 @@ test('CLI creates a missing user settings file and its directory', () => {
   const r = run(join(tempDir('cloud-compact-'), 'managed-settings.json'), user);
   assert.equal(r.status, 0, r.stderr);
   const got = JSON.parse(readFileSync(user, 'utf8'));
-  for (const id of claudeModelIds()) assert.equal(got.modelSettings[id].autoCompactWindow, 150000);
+  for (const id of claudeModelIds()) assert.equal(got.modelSettings[id].autoCompactWindow, 200000);
 });
 
 test('mergeModelWindow rejects non-object settings and model entries', () => {
