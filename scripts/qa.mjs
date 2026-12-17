@@ -1,7 +1,15 @@
 #!/usr/bin/env node
 // qa.mjs — run a repo's quality gates with honest, compact output.
 //
-//   node qa.mjs [repo] [--gate <name>] [--list]
+//   node qa.mjs [repo] [--gate <name>] [--list] [--changed [base]]
+//
+// --changed [base] is the worker inner loop (#494): only the test gate runs, scoped to the files
+// changed against merge-base(base, HEAD) (base defaults to origin/main) plus uncommitted and
+// untracked ones. Vitest: `vitest related --run`; Jest: `jest --findRelatedTests`; node:test
+// marker repos: each changed scripts/test/*.test.mjs plus the test named after each changed
+// source. Every other gate prints a SKIP line. Nothing mapped prints one line and exits 0.
+// Put the repo before --changed (a following word is read as the base). The full gate, without
+// --changed, is what counts before a PR.
 //
 // Gates come from the repo itself: a justfile `check` recipe when present,
 // otherwise the package.json scripts among lint / typecheck / test / e2e,
@@ -20,7 +28,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import net from 'node:net';
-import { die, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
+import { die, git, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -33,7 +41,22 @@ async function main() {
     for (const g of gates) log(`${g.name}: ${g.cmd}`);
     process.exit(0);
   }
-  const wanted = args.gate ? gates.filter((g) => g.name === args.gate) : gates;
+  let wanted = args.gate ? gates.filter((g) => g.name === args.gate) : gates;
+  if (args.changed) {
+    let files;
+    try {
+      files = changedFiles(repo, typeof args.changed === 'string' ? args.changed : 'origin/main');
+    } catch (e) {
+      die(e.message);
+    }
+    const plan = scopeGates(repo, wanted, files);
+    if (plan.note) {
+      log(plan.note);
+      process.exit(0);
+    }
+    for (const l of plan.skip) log(l);
+    wanted = plan.run;
+  }
   if (wanted.length === 0) die(args.gate ? `no gate named "${args.gate}" (have: ${gates.map((g) => g.name).join(', ')})` : `no gates discovered in ${repo}`);
 
   const lock = await acquireSuiteLock({ dir: lockDir(), repo });
@@ -274,6 +297,54 @@ export function discoverGates(repoPath) {
   if (existsSync(join(repoPath, 'scripts', 'audit.mjs'))) found.push({ name: 'stamps', cmd: 'node scripts/audit.mjs --stamps' });
   // Godot repos: GUT via justfile only; nothing else to guess safely.
   return found;
+}
+
+const CODE_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
+const quoteAll = (files) => files.map((f) => `"${f}"`).join(' ');
+
+/** Files changed against merge-base(base, HEAD): committed, uncommitted and untracked, minus deleted ones. Throws when base is unknown. */
+export function changedFiles(repo, base) {
+  const mb = git(repo, ['merge-base', base, 'HEAD']);
+  if (mb.code !== 0) throw new Error(`--changed: cannot find a merge-base with "${base}" (${mb.err || 'unknown ref'})`);
+  const tracked = git(repo, ['diff', '--name-only', '--no-renames', mb.out]);
+  const untracked = git(repo, ['ls-files', '--others', '--exclude-standard']);
+  if (tracked.code !== 0 || untracked.code !== 0) throw new Error(`--changed: git failed in ${repo}: ${tracked.err || untracked.err}`);
+  const all = [...tracked.out.split('\n'), ...untracked.out.split('\n')].filter(Boolean);
+  return [...new Set(all)].filter((f) => existsSync(join(repo, f)));
+}
+
+/**
+ * The --changed plan for `gates` and the changed `files`: { run: gates with a scoped cmd, skip: SKIP lines
+ * for every other gate, note: the one line to print instead when nothing can run, else null }.
+ */
+export function scopeGates(repo, gates, files) {
+  const testGate = gates.find((g) => g.name === 'test');
+  const none = (note) => ({ run: [], skip: [], note });
+  if (!testGate) return none(`--changed: no runnable test mapping in ${basename(repo)} (gates: ${gates.map((g) => g.name).join(', ') || 'none'}); run the full gate`);
+  let cmd = null;
+  if (testGate.cmd.startsWith('node --test ')) {
+    const wantTests = new Set();
+    for (const f of files) {
+      if (/\.test\.mjs$/.test(f) && f.startsWith('scripts/test/')) wantTests.add(f);
+      else if (/\.mjs$/.test(f) && !f.startsWith('scripts/test/')) {
+        const t = `scripts/test/${basename(f, '.mjs')}.test.mjs`;
+        if (existsSync(join(repo, t))) wantTests.add(t);
+      }
+    }
+    if (wantTests.size) cmd = `node --test ${quoteAll([...wantTests].sort())}`;
+  } else {
+    const pkg = JSON.parse(readIfExists(join(repo, 'package.json')) || '{}');
+    const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+    const exec = isBunRepo(repo) ? 'bunx' : 'pnpm exec';
+    const code = files.filter((f) => CODE_FILE.test(f));
+    const flags = { vitest: 'related --run --passWithNoTests', jest: '--findRelatedTests --passWithNoTests' };
+    const runner = ['vitest', 'jest'].find((r) => deps[r]);
+    if (!runner) return none(`--changed: no runnable test mapping in ${basename(repo)} (no vitest or jest dependency); run the full gate`);
+    if (code.length) cmd = `${exec} ${runner} ${flags[runner]} ${quoteAll(code)}`;
+  }
+  if (!files.length) return none('--changed: no changed files; nothing to run');
+  if (!cmd) return none(`--changed: no test maps to the changed files (${files.length}); nothing to run`);
+  return { run: [{ name: 'test', cmd }], skip: gates.filter((g) => g !== testGate).map((g) => `SKIP ${g.name} (--changed; full gate runs before PR)`), note: null };
 }
 
 /** Console lines for a red gate, capped at 40. The stamps gate's whole output is its finding list (`<file>:<n> names …`), none of which says "fail"; other gates print only failure-looking lines. */
