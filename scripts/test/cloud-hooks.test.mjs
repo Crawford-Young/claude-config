@@ -1,5 +1,5 @@
 // node --test scripts/test/cloud-hooks.test.mjs
-// cloud-hooks.mjs wires context-gauge and subagent-budget into a checkout's untracked
+// cloud-hooks.mjs wires context-gauge, subagent-budget and cloud-stop-guard into a checkout's untracked
 // .claude/settings.json (#473), or a tracked one marked skip-worktree (#475): the merge is
 // pure, the CLI is run against throwaway repos.
 import test from 'node:test';
@@ -15,15 +15,17 @@ const SCRIPT = fileURLToPath(new URL('../cloud-hooks.mjs', import.meta.url));
 const HOOKS = '/srv/claude-config/hooks';
 const gauge = `node "${HOOKS}/context-gauge.mjs"`;
 const budget = `node "${HOOKS}/subagent-budget.mjs"`;
+const stopGuard = `node "${HOOKS}/cloud-stop-guard.mjs"`;
 
 /** Every command wired under `event`, in order. */
 const commands = (settings, event) => (settings.hooks?.[event] ?? []).flatMap((g) => g.hooks.map((h) => h.command));
 
-test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget on PreToolUse', () => {
+test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget on PreToolUse, cloud-stop-guard on Stop', () => {
   assert.deepEqual(WIRING, [
     ['UserPromptSubmit', 'context-gauge'],
     ['PostToolUse', 'context-gauge'],
     ['PreToolUse', 'subagent-budget'],
+    ['Stop', 'cloud-stop-guard'],
   ]);
   assert.equal(hookCommand(HOOKS, 'context-gauge'), gauge);
 });
@@ -50,13 +52,14 @@ test('env keys of its own are reset to the cloud bands, others are kept', () => 
   assert.equal(input.env.CLAUDE_CTX_BLOCK, '120000');
 });
 
-test('an empty settings object gets all three hooks, no matcher', () => {
+test('an empty settings object gets all four hook entries, no matcher', () => {
   const { settings, changed } = mergeHooks({}, HOOKS);
   assert.equal(changed, true);
   assert.deepEqual(settings.hooks, {
     UserPromptSubmit: [{ hooks: [{ type: 'command', command: gauge }] }],
     PostToolUse: [{ hooks: [{ type: 'command', command: gauge }] }],
     PreToolUse: [{ hooks: [{ type: 'command', command: budget }] }],
+    Stop: [{ hooks: [{ type: 'command', command: stopGuard }] }],
   });
 });
 
@@ -72,7 +75,7 @@ test('every existing key and hook is kept, and the input is not mutated', () => 
   assert.deepEqual(input, before);
   assert.deepEqual(settings.env, { FOO: '1', ...CLOUD_ENV });
   assert.deepEqual(settings.permissions, { allow: ['Bash(ls)'] });
-  assert.deepEqual(settings.hooks.Stop, [{ hooks: [mine] }]);
+  assert.deepEqual(commands(settings, 'Stop'), ['node lint.mjs', stopGuard]);
   assert.deepEqual(commands(settings, 'PreToolUse'), ['node lint.mjs', budget]);
   assert.equal(settings.hooks.PreToolUse[0].matcher, 'Bash');
 });
@@ -90,7 +93,7 @@ test('the hook path is quoted, so a space in it survives the shell', () => {
 
 test('an unquoted entry from an earlier run counts as wired, so it is not duplicated', () => {
   const old = (hook) => [{ hooks: [{ type: 'command', command: `node ${HOOKS}/${hook}.mjs` }] }];
-  const s = { env: CLOUD_ENV, hooks: { UserPromptSubmit: old('context-gauge'), PostToolUse: old('context-gauge'), PreToolUse: old('subagent-budget') } };
+  const s = { env: CLOUD_ENV, hooks: { UserPromptSubmit: old('context-gauge'), PostToolUse: old('context-gauge'), PreToolUse: old('subagent-budget'), Stop: old('cloud-stop-guard') } };
   const { settings, changed } = mergeHooks(s, HOOKS);
   assert.equal(changed, false);
   assert.deepEqual(settings, s);

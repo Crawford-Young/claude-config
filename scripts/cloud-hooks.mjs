@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * cloud-hooks.mjs — wires context-gauge and subagent-budget into a cloud checkout (#473).
+ * cloud-hooks.mjs — wires context-gauge, subagent-budget and cloud-stop-guard into a cloud checkout (#473).
  *
  *   node scripts/cloud-hooks.mjs <repoDir> <hooksDir>
  *
@@ -33,6 +33,7 @@ export const WIRING = [
   ['UserPromptSubmit', 'context-gauge'],
   ['PostToolUse', 'context-gauge'],
   ['PreToolUse', 'subagent-budget'],
+  ['Stop', 'cloud-stop-guard'],
 ];
 
 export const SETTINGS_REL = '.claude/settings.json';

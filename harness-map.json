@@ -419,6 +419,17 @@
    ]
   },
   {
+   "id": "hook:cloud-stop-guard",
+   "kind": "hook",
+   "label": "cloud-stop-guard",
+   "file": "hooks/cloud-stop-guard.mjs",
+   "summary": "Stop, cloud only (#494) — blocks a stop while a claude/... branch has uncommitted or untracked work or commits on no remote, naming them, since only pushed work outlives the container.",
+   "rules": [
+    "Acts only with CLAUDE_CTX_CLOUD set; stop_hook_active or agent_id allows at once; untracked files block (ignored ones are filtered by git)",
+    "A commit on no remote (rev-list HEAD --not --remotes) blocks; detached HEAD allows; git calls time out at 5 s and fail open; not wired for SubagentStop"
+   ]
+  },
+  {
    "id": "hook:session-start",
    "kind": "hook",
    "label": "session-start",
@@ -623,7 +634,7 @@
    "kind": "script",
    "label": "cloud-hooks.mjs",
    "file": "scripts/cloud-hooks.mjs",
-   "summary": "Called by setup-cloud.sh per checkout (#473): merges context-gauge (UserPromptSubmit, PostToolUse) and subagent-budget (PreToolUse) into the checkout's .claude/settings.json, the only settings file a single-repo cloud session reads: untracked, it lists it in .git/info/exclude; tracked (#475), it marks it skip-worktree.",
+   "summary": "Called by setup-cloud.sh per checkout (#473): merges context-gauge (UserPromptSubmit, PostToolUse), subagent-budget (PreToolUse) and cloud-stop-guard (Stop) into the checkout's .claude/settings.json, the only settings file a single-repo cloud session reads: untracked, it lists it in .git/info/exclude; tracked (#475), it marks it skip-worktree.",
    "rules": [
     "Merges, never overwrites; a rerun adds nothing",
     "Sets the cloud bands in env: CLAUDE_CTX_NUDGE/WARN/BLOCK = 125k/135k/100M (owner ruling 2026-12-04: no block, compact don't hand off), and CLAUDE_CTX_CLOUD so context-gauge says auto-compact will run",
@@ -1681,6 +1692,24 @@
    "to": "hook:context-gauge",
    "kind": "loads",
    "label": "UserPromptSubmit + PostToolUse in a cloud checkout"
+  },
+  {
+   "from": "script:cloud-hooks",
+   "to": "hook:cloud-stop-guard",
+   "kind": "loads",
+   "label": "Stop in a cloud checkout"
+  },
+  {
+   "from": "hook:cloud-stop-guard",
+   "to": "hook:_hooklib",
+   "kind": "reads",
+   "label": "run"
+  },
+  {
+   "from": "hook:cloud-stop-guard",
+   "to": "script:lib",
+   "kind": "reads",
+   "label": "isMain"
   },
   {
    "from": "script:cloud-hooks",
