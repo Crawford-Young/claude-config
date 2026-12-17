@@ -88,15 +88,21 @@ test('node:test marker repo: a shared helper (lib.mjs, a test helper) maps to no
   const p = scope(r, ['scripts/lib.mjs', 'scripts/test/_spawn.mjs']);
   assert.deepEqual(p.run, []);
   assert.match(p.note, /matched by name.*not a pass: run the full gate/);
+  assert.equal(p.code, 1, 'changed code with no test is red');
+  assert.equal(scope(r, ['docs/x.md']).code, 0, 'a docs-only change is a note');
 });
 
 test('gateVerdict: a scoped vitest/jest run that found no related test is red, not green', () => {
   const v = { name: 'test', cmd: 'pnpm exec vitest related --run --passWithNoTests "src/a.ts"' };
+  // Real vitest 5.1.2 output (probed 2026-12-17) when spec files exist but none import the changed file.
+  assert.equal(gateVerdict(v, 0, 'No affected test files found, exiting with code 0').ok, false);
   assert.equal(gateVerdict(v, 0, 'No test files found, exiting with code 0').ok, false);
-  assert.match(gateVerdict(v, 0, 'No test files found, exiting with code 0').reason, /not a pass/);
+  assert.match(gateVerdict(v, 0, 'No affected test files found, exiting with code 0').reason, /not a pass/);
   const j = { name: 'test', cmd: 'pnpm exec jest --findRelatedTests --passWithNoTests "a.tsx"' };
   assert.equal(gateVerdict(j, 0, 'No tests found, exiting with code 0').ok, false);
-  assert.equal(gateVerdict(v, 0, ' Test Files  1 passed (1)').ok, true);
+  assert.equal(gateVerdict(j, 0, 'Tests:       2 passed, 2 total').ok, true);
+  assert.equal(gateVerdict(v, 0, ' Test Files  1 passed (1)\n      Tests  3 passed (3)').ok, true);
+  assert.equal(gateVerdict(v, 0, ' Test Files  1 passed (1)\n      Tests  0 passed (0)').ok, false);
   // The full gate has no --passWithNoTests, so its own output text is not read this way.
   assert.equal(gateVerdict({ name: 'test', cmd: 'pnpm test' }, 0, 'No tests found').ok, true);
 });

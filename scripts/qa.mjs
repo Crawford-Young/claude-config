@@ -8,8 +8,8 @@
 // untracked ones. Vitest: `vitest related --run`; Jest: `jest --findRelatedTests`; node:test
 // marker repos: each changed scripts/test/*.test.mjs plus the test named after each changed
 // source (name match only: a changed source with no same-named test gets a NOTE line). Every other
-// gate prints a SKIP line. Nothing mapped prints one line and exits 0; that line says it is not a pass.
-// A scoped vitest/jest run that finds no related test is red, never green.
+// gate prints a SKIP line. Changed code that no test covers is red, never green: nothing mapped exits 1
+// (0 when only non-code files changed), and a scoped vitest/jest run needs a "Tests N passed" line.
 // Put the repo before --changed (a following word is read as the base). The full gate, without
 // --changed, is what counts before a PR.
 //
@@ -54,7 +54,7 @@ async function main() {
     const plan = scopeGates(repo, wanted, files);
     if (plan.note) {
       log(plan.note);
-      process.exit(0);
+      process.exit(plan.code);
     }
     for (const l of plan.skip) log(l);
     wanted = plan.run;
@@ -322,7 +322,7 @@ export function changedFiles(repo, base) {
  */
 export function scopeGates(repo, gates, files) {
   const testGate = gates.find((g) => g.name === 'test');
-  const none = (note) => ({ run: [], skip: [], note });
+  const none = (note, code = 0) => ({ run: [], skip: [], note, code });
   if (!testGate) return none(`--changed: no runnable test mapping in ${basename(repo)} (gates: ${gates.map((g) => g.name).join(', ') || 'none'}); run the full gate`);
   let cmd = null;
   const unmapped = [];
@@ -348,7 +348,9 @@ export function scopeGates(repo, gates, files) {
     if (code.length) cmd = `${exec} ${runner} ${flags[runner]} ${quoteAll(code)}`;
   }
   if (!files.length) return none('--changed: no changed files; nothing to run');
-  if (!cmd) return none(`--changed: no test maps to the changed files (${files.length}; tests are matched by name, so a shared helper such as lib.mjs maps to none); not a pass: run the full gate`);
+  // Code changed and no test runs: red, as a scoped vitest/jest run with no related test is. Docs-only: a note.
+  const codeChanged = files.some((f) => CODE_FILE.test(f));
+  if (!cmd) return none(`--changed: no test maps to the changed files (${files.length}; tests are matched by name, so a shared helper such as lib.mjs maps to none); not a pass: run the full gate`, codeChanged ? 1 : 0);
   const skip = gates.filter((g) => g !== testGate).map((g) => `SKIP ${g.name} (--changed; full gate runs before PR)`);
   if (unmapped.length) skip.push(`NOTE --changed: no test named after ${unmapped.join(', ')}; only the full gate covers ${unmapped.length === 1 ? 'it' : 'them'}`);
   return { run: [{ name: 'test', cmd }], skip, note: null };
@@ -363,12 +365,14 @@ export function failLines(gate, out) {
 
 /**
  * Verdict for one gate run. A node --test gate that ran no tests (unmatched glob exits 0 with `tests 0`) fails, as in CI.
- * So does a --changed vitest/jest run that found no related test (--passWithNoTests exits 0): zero tests is never green.
+ * So does a --changed vitest/jest run with no "Tests N passed" line (--passWithNoTests exits 0): zero tests is never green.
  */
 export function gateVerdict(gate, code, out) {
   if (code !== 0) return { ok: false };
-  if (gate.cmd.includes('--passWithNoTests') && /No (?:test files|tests) found/i.test(out)) {
-    return { ok: false, reason: 'no test related to the changed files ran; not a pass: run the full gate' };
+  // A positive signal, not a "none found" string (vitest 5 says "No affected test files found"): vitest
+  // prints ` Tests  3 passed (3)`, jest `Tests:       1 passed, 1 total`.
+  if (gate.cmd.includes('--passWithNoTests') && !/^\s*Tests:?\s+.*?\b[1-9]\d*\s+(?:passed|total)\b/m.test(out)) {
+    return { ok: false, reason: 'no "Tests N passed" line with N>=1: no test related to the changed files ran; not a pass, run the full gate' };
   }
   if (gate.cmd.startsWith('node --test ')) {
     // Same pattern as ci.yml: spec reporter prints `ℹ tests N`, TAP prints `# tests N`.
