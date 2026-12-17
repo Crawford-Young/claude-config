@@ -1,0 +1,13 @@
+diff --git a/hooks/bash-guard.mjs b/hooks/bash-guard.mjs
+index bf0433f..f65f2cf 100644
+--- a/hooks/bash-guard.mjs
++++ b/hooks/bash-guard.mjs
+@@ -448,7 +448,7 @@ function scanWords(clause, tool = null) {
+       p += body;
+       r += clause.slice(i, j + 1);
+       i = j + 1;
+-    } else if (bash && ch === '\\' && i + 1 < clause.length) {
++    } else if (bash && ch === '\\' && i + 1 <= clause.length) {
+       const n = clause[i + 1];
+       p += n === '\n' ? '' : n;
+       r += ch + n;

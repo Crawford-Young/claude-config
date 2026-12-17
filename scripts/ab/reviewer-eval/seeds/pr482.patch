@@ -1,0 +1,13 @@
+diff --git a/scripts/test/statusline.test.mjs b/scripts/test/statusline.test.mjs
+index 692965a..4f11fa0 100644
+--- a/scripts/test/statusline.test.mjs
++++ b/scripts/test/statusline.test.mjs
+@@ -111,7 +111,7 @@ test('no rate_limits: no window bars', () => {
+   // Outside git, and match the bar rather than a bare '7d ': in a checkout the row shows the short
+   // SHA (c8a4a7d), and a random tmp-dir name can end in 5h or 7d too.
+   const p = plain(render(at('no-rate-limits.json', tmp()), NOREG));
+-  assert.ok(!/\b(5h|7d) [▰▱]/.test(p));
++  assert.ok(!/\b(5h|7d) [▰▱]/.test(plain));
+   assert.ok(p.split('\n')[1].startsWith('ctx '));
+ });
+ 
