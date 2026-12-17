@@ -71,6 +71,8 @@ Every PR number shown to the user is a link: `[strate#63](https://github.com/Cra
   - `NEEDS_CONTEXT <repo>#<issue>: <question, with the options>`
   - `BLOCKED <repo>#<issue>: <what, and who can clear it>`
   - `IDLE` when every assigned issue is closed or held and every merge you made has a green deploy: the company director assigns more or archives the session, but not while one of its held PRs is open
+- **A sweep files issues only for real user impact; everything else goes into one debt issue per sweep and is not built unless asked** (2026-12-17 audit, #489: redact.ts fuzz and axe sweeps filed 2-4 issues per batch, each costing an opus implementer and reviewer, ~30 open).
+- **Never poll CI or loop on waits in the foreground; rely on `subscribe_pr_activity` events, and run a deploy watch as one `run_in_background` wait** (2026-12-17 audit, #489: polling was 22-33% of director requests, each re-reading the whole context).
 - Post review verdicts and anything unfinished to the issue before ending, because the container doesn't outlive the session.
 
 ## Context: compact, don't hand off
@@ -80,8 +82,8 @@ Owner ruling 2026-12-04: "we are going to use compacts (mainly autocompacts) and
 A director keeps working and lets auto-compact run. It never hands off at a token count. `/clear` (or a fresh session) only when its assigned work is completely done.
 
 - **Keep resume state on GitHub** so a compaction loses nothing: commit bodies with `Next:`, and verdicts and blockers as issue comments, written as they happen. After a compaction, re-read the issue and the last commit's `Next:`.
-- **Gauge bands are informational.** A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03), so `setup-cloud.sh` sets `context-gauge` to a note at 200k and a warn at 250k in a single-repo session's `.claude/settings.json`; both say "auto-compact will run; preserve the issue number and `Next:`". The block band is `100000000`, far above any window: the gauge never blocks and never asks for a handoff.
-- **Auto-compact window.** 300000 in every session: `setup-cloud.sh` writes `CLAUDE_CODE_AUTO_COMPACT_WINDOW` into the managed settings at spin-up (the owner's Settings value never reached a session). A director checks a new session's `get_session` -> `external_metadata.autocompact_state.effective_window` and reports any value other than 300000.
+- **Gauge bands are informational.** A fresh cloud director is at 98k-135k on its first API call (measured 2026-12-03), so `setup-cloud.sh` sets `context-gauge` to a note at 120k and a warn at 140k in a single-repo session's `.claude/settings.json`; both say "auto-compact will run; preserve the issue number and `Next:`". The block band is `100000000`, far above any window: the gauge never blocks and never asks for a handoff.
+- **Auto-compact window.** 150000 in every session (owner ruling 2026-12-17: directors compact around 150k; "never past 300k" still holds; every request re-reads the whole context, and the web director's cache writes were a third of its cost): `setup-cloud.sh` writes `CLAUDE_CODE_AUTO_COMPACT_WINDOW` into the managed settings at spin-up (the owner's Settings value never reached a session). A director checks a new session's `get_session` -> `external_metadata.autocompact_state.effective_window` and reports any value other than 150000.
 - **Replacement** happens only for a `failed` or archived session (see Replace above).
 
 The cap is auto-compact; these hooks only inform. Multi-repo sessions and project threads run no hooks, so they get no notes: watch their `used_tokens` yourself (`docs/MIGRATION-cloud.md` section 6).

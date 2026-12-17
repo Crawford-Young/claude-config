@@ -41,13 +41,13 @@ export const SETTINGS_REL = '.claude/settings.json';
  * Cloud context-gauge bands, set through the settings `env` key (the 2026-12-03 probe showed it
  * reaches the hook). Wider than the local 150k/200k/250k: a fresh cloud director starts at
  * 98k-135k (measured 2026-12-03). Owner ruling 2026-12-04: compact, don't hand off, so the bands
- * only inform (200k/250k) and BLOCK sits far above any window and never fires. Subagent-budget
+ * only inform (120k/140k, #489) and BLOCK sits far above any window and never fires. Subagent-budget
  * lines stay at their defaults. CLAUDE_CTX_CLOUD switches context-gauge's texts to "auto-compact
  * will run".
  */
 export const CLOUD_ENV = {
-  CLAUDE_CTX_NUDGE: '200000',
-  CLAUDE_CTX_WARN: '250000',
+  CLAUDE_CTX_NUDGE: '120000',
+  CLAUDE_CTX_WARN: '140000',
   CLAUDE_CTX_BLOCK: '100000000',
   CLAUDE_CTX_CLOUD: '1',
 };

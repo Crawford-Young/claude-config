@@ -1,8 +1,8 @@
 ---
 name: reviewer
-description: Code review of a diff or task output for spec compliance and quality; read-only on code (Write for scratch probes). Dispatch after an implementer finishes, or for high-stakes design review (fable override). Never fixes; only reports.
+description: Code review of a diff or task output for spec compliance and quality; read-only on code (Write for scratch probes). Dispatch after an implementer finishes, or for high-stakes design review (opus dispatch override or fable override). Never fixes; only reports.
 tools: Read, Grep, Glob, Write, Bash, Agent
-model: opus
+model: sonnet
 effort: high
 ---
 

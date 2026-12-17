@@ -278,7 +278,7 @@ A cloud session reads no `~/.claude/settings.json`, only a single-repo session's
 `<repo>/.claude/settings.json` (#473). `setup-cloud.sh` step 5 runs
 `scripts/cloud-hooks.mjs`, which merges context-gauge (UserPromptSubmit, PostToolUse) and
 subagent-budget (PreToolUse) into that file in command-string form with the path quoted,
-plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 200000, `_WARN` 250000,
+plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 120000, `_WARN` 140000,
 `_BLOCK` 100000000, never reached) and `CLAUDE_CTX_CLOUD` 1, which switches the band texts to "auto-compact will run". An untracked file is listed in
 `.git/info/exclude`; a tracked one (metroduel's `enabledPlugins`, #475) is merged in the working
 copy and marked `git update-index --skip-worktree`, so its own keys still apply and `git status`,
@@ -318,7 +318,7 @@ The bands are **absolute tokens**, independent of the window: **150k** nudge
 (stop at the next green commit), **200k** warn (checkpoint: commit with the
 resume block, comment blockers on the issue, then run the continuation skill),
 **250k** block (UserPromptSubmit exit 2). Per-band overrides: `CLAUDE_CTX_NUDGE`
-/ `CLAUDE_CTX_WARN` / `CLAUDE_CTX_BLOCK`. Cloud sessions set 200k / 250k / 100M (no block)
+/ `CLAUDE_CTX_WARN` / `CLAUDE_CTX_BLOCK`. Cloud sessions set 120k / 140k / 100M (no block)
 through them (Cloud wiring above).
 
 Measured 2026-11-13 (`node scripts/budget-replay.mjs`, 253 main-session windows): 193 passed 150k, 106 passed 200k, 33 passed 250k; clearing at each cap would have saved $14.48 / $14.08 / $22.70 of the $700.33 / $365.50 / $177.23 paid above them, before the cost of a continuation, so the bands were kept as a quality guard, not a cost one (user decision 2026-11-13, #381).
