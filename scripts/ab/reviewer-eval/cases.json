@@ -1,5 +1,5 @@
 {
-  "$comment": "#494 reviewer eval: 10 merged claude-config PRs. base = the merge commit's parent (each is a squash merge), merge = the PR's merge commit. The reviewed tree is merge + seeds/<id>.patch (none for a control). spec = seeds/<id>.spec.md, fetched 2026-12-17: the linked issue's title and body with its boxes unticked, else the PR's own title and body without its footer. diffLines = the PR's additions + deletions plus any line the seed adds. seed.lines are line numbers in the seeded tree; seed.extra lists other lines the same defect touches. seed.testsCatch = the existing tests that fail on the seeded tree (node --test scripts/test/*.test.mjs at the merge commit, 2026-12-17; the 11 context-gauge failures every old tree shows in a cloud session, whose settings env sets CLAUDE_CTX_* bands that _spawn.mjs only scrubs since #473, are not counted).",
+  "$comment": "#494 reviewer eval: 10 merged claude-config PRs. base = the merge commit's parent (each is a squash merge), merge = the PR's merge commit. The reviewed tree is merge + seeds/<id>.patch (none for a control). spec = seeds/<id>.spec.md, fetched 2026-12-17: the linked issue's title and body with its boxes unticked, else the PR's own title and body without its footer. diffLines = the PR's additions + deletions plus any line the seed adds. seed.lines are line numbers in the seeded tree; seed.extra lists other lines the same defect touches. seed.testsCatch = the existing tests that fail on the seeded tree (node --test scripts/test/*.test.mjs at the merge commit, 2026-12-17; the 11 context-gauge failures every old tree shows in a cloud session, whose settings env sets CLAUDE_CTX_* bands that _spawn.mjs only scrubs since #473, are not counted). With every CLAUDE_CTX_* var removed from the env (#500), the seeded pr449 tree, the controls 455 and 446 and the unseeded pr451 base all pass with 0 failures (2026-12-17), so no case needs a per-case baseline.",
   "issue": "Crawford-Young/claude-config#494",
   "prior": {
     "tokens": 51340,
@@ -95,7 +95,7 @@
         "class": "fail-open",
         "identifier": "status.status",
         "describe": "requireCleanMain logs a warning on a failed git status and reads the checkout as clean, so sync fast-forwards with its refusals (staged, overlapping edits) unchecked instead of dying.",
-        "testsCatch": null
+        "testsCatch": []
       }
     },
     {
