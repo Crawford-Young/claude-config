@@ -426,7 +426,7 @@
    "summary": "Stop, cloud only (#494) — blocks a stop while a claude/... branch has uncommitted or untracked work or commits on no remote, naming them, since only pushed work outlives the container.",
    "rules": [
     "Acts only with CLAUDE_CTX_CLOUD set; stop_hook_active or agent_id allows at once; untracked files block (ignored ones are filtered by git)",
-    "A commit on no remote (rev-list HEAD --not --remotes) blocks; an unborn branch skips only that check; detached HEAD and outside git allow quietly; the reason names the real branch; git calls time out at 5 s and fail open; not wired for SubagentStop"
+    "A commit on no remote (rev-list HEAD --not --remotes) blocks; an unborn branch skips only that check; detached HEAD and outside git allow quietly; the reason names the real branch; a narrowed fetch refspec or a push by URL leaves no remote ref, a known false block; git calls time out at 5 s and fail open; not wired for SubagentStop"
    ]
   },
   {
