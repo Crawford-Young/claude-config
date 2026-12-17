@@ -4,10 +4,11 @@
  *
  *   node scripts/cloud-hooks.mjs <repoDir> <hooksDir>
  *
- * Why this file: hooks bind per checkout; a single-repo session reads the repo's own .claude/settings.json (code.claude.com/docs/en/settings.md, settings
- * in cloud sessions, verified: 2026-12). setup-cloud.sh calls this for each checkout before
- * Claude starts, so the hooks bind there. Multi-repo sessions and project threads read no
- * hooks at all, so they have no context cap (docs/MIGRATION-cloud.md section 6).
+ * Why this file: hooks bind per checkout; a single-repo session reads the repo's own
+ * .claude/settings.json (code.claude.com/docs/en/settings.md, settings in cloud sessions,
+ * verified: 2026-12). setup-cloud.sh calls this for each checkout before Claude starts, so the
+ * hooks bind there. Multi-repo sessions and project threads read no hooks at all, so they have
+ * no context cap (docs/MIGRATION-cloud.md section 6).
  *
  * Merges, never overwrites: every existing key and hook stays, a hook already wired (same
  * command, quoted or not, any matcher) is not added again, and only the CLOUD_ENV keys are
@@ -39,14 +40,15 @@ export const SETTINGS_REL = '.claude/settings.json';
 /**
  * Cloud context-gauge bands, set through the settings `env` key (the 2026-12-03 probe showed it
  * reaches the hook). Owner ruling 2026-12-04: compact, don't hand off, so the bands only inform
- * (145k/155k, #489: under the 162k compaction threshold of a 200000 window; a director sits near
- * 92k right after a compaction, measured 2026-12-17) and BLOCK sits far above any window and
- * never fires. Subagent-budget lines stay at their defaults. CLAUDE_CTX_CLOUD switches context-gauge's texts to "auto-compact
- * will run".
+ * (125k/135k: under the 144k compaction threshold of a 200000 window, 80% of the 180000
+ * effective window on Claude Code 2.1.352, and above the ~92k a director sits at right after a
+ * compaction, measured 2026-12-17) and BLOCK sits far above any window and never fires.
+ * Subagent-budget lines stay at their defaults. CLAUDE_CTX_CLOUD switches context-gauge's texts
+ * to "auto-compact will run".
  */
 export const CLOUD_ENV = {
-  CLAUDE_CTX_NUDGE: '145000',
-  CLAUDE_CTX_WARN: '155000',
+  CLAUDE_CTX_NUDGE: '125000',
+  CLAUDE_CTX_WARN: '135000',
   CLAUDE_CTX_BLOCK: '100000000',
   CLAUDE_CTX_CLOUD: '1',
 };
