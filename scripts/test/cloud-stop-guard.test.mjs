@@ -61,10 +61,60 @@ test('uncommitted change to a tracked file: block, naming the file', () => {
   assert.match(blocked(stop(work)), /uncommitted[\s\S]*a\.txt/);
 });
 
-test('untracked files alone: allow', () => {
+test('untracked files: block, naming them', () => {
   const { work } = fixture();
   git(work, 'push', '-q', '-u', 'origin', 'claude/work');
   writeFileSync(join(work, 'new.txt'), 'x\n');
+  assert.match(blocked(stop(work)), /untracked[\s\S]*new\.txt/i);
+});
+
+test('gitignored and info/exclude files do not block', () => {
+  const { work } = fixture();
+  git(work, 'push', '-q', '-u', 'origin', 'claude/work');
+  writeFileSync(join(work, '.git', 'info', 'exclude'), 'hidden.txt\n');
+  writeFileSync(join(work, 'hidden.txt'), 'x\n');
+  allowed(stop(work));
+});
+
+test('pushed without -u (no upstream): allow', () => {
+  const { work } = fixture();
+  writeFileSync(join(work, 'a.txt'), 'two\n');
+  git(work, 'commit', '-qam', 'two');
+  git(work, 'push', '-q', 'origin', 'claude/work');
+  allowed(stop(work));
+});
+
+test('upstream is origin/main but the commit is pushed to another branch: allow', () => {
+  const { work } = fixture();
+  git(work, 'branch', '-q', '--set-upstream-to=origin/main');
+  writeFileSync(join(work, 'a.txt'), 'two\n');
+  git(work, 'commit', '-qam', 'two');
+  git(work, 'push', '-q', 'origin', 'claude/work');
+  allowed(stop(work));
+});
+
+test('no origin/main at all and unpushed commits: block', () => {
+  const root = tempDir('cloud-stop-guard-nomain-');
+  const work = join(root, 'work');
+  mkdirSync(work);
+  git(work, 'init', '-q', '-b', 'claude/x');
+  git(work, 'remote', 'add', 'origin', join(root, 'nowhere.git'));
+  writeFileSync(join(work, 'a.txt'), 'a\n');
+  git(work, 'add', 'a.txt');
+  git(work, 'commit', '-qm', 'init');
+  assert.match(blocked(stop(work)), /not pushed/i);
+});
+
+test('a payload with agent_id (a subagent): allow even when dirty', () => {
+  const { work } = fixture();
+  writeFileSync(join(work, 'a.txt'), 'changed\n');
+  allowed(stop(work, { extra: { agent_id: 'a1' } }));
+});
+
+test('detached HEAD: allow', () => {
+  const { work } = fixture();
+  git(work, 'checkout', '-q', '--detach');
+  writeFileSync(join(work, 'a.txt'), 'changed\n');
   allowed(stop(work));
 });
 
@@ -80,7 +130,7 @@ test('no upstream, commits ahead of origin/main: block', () => {
   const { work } = fixture();
   writeFileSync(join(work, 'a.txt'), 'two\n');
   git(work, 'commit', '-qam', 'two');
-  assert.match(blocked(stop(work)), /origin\/main/);
+  assert.match(blocked(stop(work)), /not pushed to any remote/);
 });
 
 test('no upstream, nothing ahead of origin/main: allow', () => {
