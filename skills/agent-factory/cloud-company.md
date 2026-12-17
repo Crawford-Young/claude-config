@@ -48,7 +48,7 @@ Only these, and only from the company director, batched into one `AskUserQuestio
    - work beyond the issue's Done-when, or a Done-when box that can't be met as written
 3. **A block only they can clear:** a credential, an approval card, hardware.
 
-The company director files each owner item as a `needs-owner` issue in company-ops, one per decision or step, its body linking the PR and, for a held PR, the head SHA from its `REVIEW`. The message to the user links those issues instead of restating them.
+The company director files each owner item as a `needs-owner` issue in company-ops, one per decision or step, its body linking the PR and, for a held PR, the head SHA from its `REVIEW`, the preview URL and the held-PR reviewer's `BRIEF:` block as written (`agents/reviewer.md`). The message to the user links those issues instead of restating them.
 
 A PR in none of those classes merges without a message once its gates are green, CI is green and a fresh-context `reviewer` passed it. Progress, green gates, routine merges and "starting X" never reach the user.
 

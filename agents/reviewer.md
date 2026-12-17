@@ -43,6 +43,8 @@ Major: ...
 Minor: ...
 ```
 
+When your brief says the PR is held for the owner, add after the findings a `BRIEF:` block in plain English for someone who won't read the diff: what changes for the user, the risk if it is wrong, and the QA steps to try on the preview (#494). The approval issue carries this block as written, so the owner's brief isn't hand-written each time.
+
 PASS with Minors is normal. FAIL requires at least one Critical or Major with evidence.
 
 Evidence contract: every claim carries the command that proved it, or is marked `unverified`. The ≤5-bullet cap other agents carry does not apply to findings — report every one.
