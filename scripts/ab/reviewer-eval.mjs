@@ -15,14 +15,16 @@
 // A live round builds a fresh repo in a new temp dir: git init, fetch --depth 2 of the case's merge
 // commit from --source (default: this checkout), the seed (none for a control) amended into the merge
 // commit with its author and committer kept and the `(#N)` PR number dropped from its message, the
-// reflog expired, gc, FETCH_HEAD removed, so nothing leads to the real merge commit, to later history
-// or to this eval. agents/reviewer.md goes to .claude/agents/ there, listed in .git/info/exclude.
+// reflog expired, gc, FETCH_HEAD removed, so no ref or object leads to the real merge commit, to later
+// history or to this eval. Not hidden: HEAD~1 keeps its real hash and `(#N)`, and a control whose merge
+// is unsigned and has no `(#N)` (pr455) rebuilds byte-identical, so HEAD is its real hash (7a7c2e5).
+// claude-config is public, so a network lookup of a hash is possible and not detected. agents/reviewer.md goes to .claude/agents/ there, listed in .git/info/exclude.
 // claude then runs as that agent on the arm's model at --effort high, with the spec on stdin. Its env
-// drops every CLAUDE_CTX_* var (#500: an old tree's context-gauge tests fail under a cloud session's
-// bands), CLAUDECODE and the GitHub tokens; CLAUDE_CODE_* stays, as the nested claude may need it to
-// authenticate. A round is contaminated when its stream holds "reviewer-eval" or "seeds/", or when a
-// tool_use input names a path under this checkout, ~/code/claude-config, a local --source or --out
-// (skills/ in a checkout excepted: agents/reviewer.md sends the reviewer there). Results go to
+// is an allowlist (HOME, PATH, locale, proxy and CA vars, ANTHROPIC_BASE_URL, plus the names in
+// AB_CHILD_ENV_KEEP): session plumbing, tokens and CLAUDE_CTX_* (#500) never reach it. A round is contaminated when its stream holds "reviewer-eval" or "seeds/", or when a
+// tool_use input names an absolute or ~ path under this checkout, ~/code/claude-config, a local --source
+// or --out (skills/ and workspace/ in a checkout excepted: agents/reviewer.md sends the reviewer there).
+// Relative paths after a cd, $HOME, Grep/Glob rooted at a parent dir and network lookups go undetected. Results go to
 // <out>/<case>/<arm>-r<n>/ (result.json, report.md, stream.jsonl, stderr.log); on a re-run a graded
 // round is skipped and an excluded one runs again. The temp dir is removed unless --keep.
 
@@ -43,9 +45,10 @@ export const AGENT_FILE = join(RUNNER_REPO, 'agents', 'reviewer.md');
 export const DEFAULT_OUT = join(homedir(), '.cache', 'reviewer-eval-results');
 /** Strings that only this eval's own files hold: one in a round's stream means the reviewer saw them. */
 export const MARKERS = ['reviewer-eval', 'seeds/'];
-/** Env vars the reviewer's claude never gets: the nested-session guard and the GitHub tokens, which
- *  would let it look the real PR up. */
-const DROPPED_ENV = new Set(['CLAUDECODE', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']);
+/** The only env vars the reviewer's claude gets (plus the AB_CHILD_ENV_KEEP names): everything else in a
+ *  cloud session is plumbing (session ids, messaging socket and token, ingress token file, AWS_*,
+ *  CLOUDSDK_*, GitHub tokens) that could write into the director's session or reach credentials. */
+const KEPT_ENV = new Set(['HOME', 'PATH', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'USER', 'SHELL', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'ANTHROPIC_BASE_URL']);
 const AGENT = 'reviewer';
 const BRANCH = 'review';
 
@@ -85,9 +88,10 @@ export function estimate(cases, { runs, arm, only } = {}) {
   return { rows, totals: { rounds: sum('rounds'), tokens: sum('tokens'), turns: sum('turns'), usd: round2(sum('usd')), worstUsd: round2(sum('worstUsd')) } };
 }
 
-/** `env` without any CLAUDE_CTX_* var (#500), CLAUDECODE or GitHub token, as a new object. */
+/** Only the KEPT_ENV vars of `env`, and the comma-separated names in its AB_CHILD_ENV_KEEP, as a new object. */
 export function scrubEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('CLAUDE_CTX_') && !DROPPED_ENV.has(k)));
+  const keep = new Set([...KEPT_ENV, ...(env.AB_CHILD_ENV_KEEP ?? '').split(',').map((k) => k.trim()).filter(Boolean)]);
+  return Object.fromEntries(Object.entries(env).filter(([k]) => keep.has(k)));
 }
 
 /** The claude CLI: AB_CLAUDE_BIN, then ~/.local/bin/claude when it exists, then `claude` on PATH. */
@@ -162,8 +166,8 @@ export function leakedPaths(stream, { roots, allowed = [], home = homedir(), cwd
 }
 
 /** The roots a round must not touch (this checkout, ~/code/claude-config, a local --source, --out),
- *  each as given and as its realpath, and the skills/ dirs of the checkouts, which it may read. */
-function guardRoots({ out, source, home }) {
+ *  each as given and as its realpath, and the skills/ and workspace/ dirs of the checkouts, which it may read. */
+export function guardRoots({ out, source, home }) {
   const real = (p) => {
     try {
       return realpathSync(p);
@@ -173,7 +177,7 @@ function guardRoots({ out, source, home }) {
   };
   const both = (ps) => [...new Set(ps.flatMap((p) => [resolve(p), real(p)]).filter(Boolean))];
   const repos = [RUNNER_REPO, join(home, 'code', 'claude-config'), ...(existsSync(source) ? [source] : [])];
-  return { roots: both([...repos, out]), allowed: both(repos).map((r) => join(r, 'skills')) };
+  return { roots: both([...repos, out]), allowed: both(repos).flatMap((r) => [join(r, 'skills'), join(r, 'workspace')]) };
 }
 
 /** The result line of a `claude -p --output-format stream-json` transcript; ok:false when there is none. */
@@ -229,7 +233,9 @@ function gitIn(dir, args, env = {}) {
 /** A fresh repo at `dir` holding `merge` re-committed (with `patch` applied, when given; the message
  *  without its `(#N)`; no signature) and its parent only, on branch `review`, with `agentFile`
  *  installed as .claude/agents/reviewer.md. A control is re-committed too, so it looks like a seeded
- *  round and its hash leads to no merged PR. → {dir, head}. */
+ *  round; but HEAD~1 keeps its real hash and `(#N)`, and a merge that is unsigned with no `(#N)` (pr455)
+ *  rebuilds byte-identical, keeping its real hash. claude-config is public, so a hash can be looked up
+ *  over the network, undetected. → {dir, head}. */
 export function buildRepo({ source, merge, patch, agentFile, dir }) {
   mkdirSync(dir, { recursive: true });
   gitIn(dir, ['init', '--quiet']);
@@ -338,7 +344,7 @@ function dryRun(cases, opts, { out, source }) {
   const ids = [...new Set(e.rows.map((r) => r.id))];
   const missing = ids.filter((id) => spawnSync('git', ['-C', source, 'cat-file', '-e', `${cases.cases.find((c) => c.id === id).merge}^{commit}`]).status !== 0);
   if (missing.length) log(`WARNING: ${source} lacks the merge commit of ${missing.join(', ')}; pass --source <a clone that has them>`);
-  log(`command: ${claudeBin()} ${claudeArgs({ model: '<arm model>', capUsd: '<arm cap>' }).join(' ')} < prompt (spec on stdin); cwd = the round repo; env without CLAUDE_CTX_*, CLAUDECODE and the GitHub tokens`);
+  log(`command: ${claudeBin()} ${claudeArgs({ model: '<arm model>', capUsd: '<arm cap>' }).join(' ')} < prompt (spec on stdin); cwd = the round repo; env reduced to an allowlist (no session plumbing, tokens or CLAUDE_CTX_*)`);
   log(writesLine(out));
   log('a live run needs --live, once the owner has cleared it');
 }

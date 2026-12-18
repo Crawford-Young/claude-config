@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
 import { gradeControl, gradeSeeded, matchesIdentifier, parseReport, summarize } from '../ab/reviewer-grade.mjs';
-import { DEFAULT_OUT, RUNNER_REPO, buildRepo, claudeArgs, claudeBin, contaminationMarkers, dominantModel, estimate, graded, leakedPaths, loadCases, modelMatches, parseStream, reviewPrompt, runRound, scrubEnv } from '../ab/reviewer-eval.mjs';
+import { DEFAULT_OUT, RUNNER_REPO, buildRepo, claudeArgs, claudeBin, contaminationMarkers, dominantModel, estimate, graded, guardRoots, leakedPaths, loadCases, modelMatches, parseStream, reviewPrompt, runRound, scrubEnv } from '../ab/reviewer-eval.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../ab/reviewer-eval.mjs', import.meta.url));
 
@@ -275,24 +275,28 @@ test('the real cases.json loads and every seeded case names its file, lines and 
 
 // ---- env, binary, args, prompt, contamination ----------------------------------
 
-test('scrubEnv drops CLAUDE_CTX_*, CLAUDECODE and the GitHub tokens, keeps CLAUDE_CODE_* and the rest, without touching its input', () => {
-  const env = {
+test('scrubEnv keeps only an allowlist (HOME, PATH, locale, proxy and CA vars, AB_CHILD_ENV_KEEP names), without touching its input', () => {
+  const kept = { HOME: '/h', PATH: '/bin', LANG: 'C', LC_ALL: 'C', TERM: 'x', TMPDIR: '/t', USER: 'u', SHELL: '/bin/sh', HTTPS_PROXY: 'p', HTTP_PROXY: 'p', NO_PROXY: 'n', https_proxy: 'p', http_proxy: 'p', no_proxy: 'n', NODE_EXTRA_CA_CERTS: 'c', SSL_CERT_FILE: 's', REQUESTS_CA_BUNDLE: 'r', ANTHROPIC_BASE_URL: 'b' };
+  const dropped = {
     CLAUDE_CTX_NUDGE: '1',
-    CLAUDE_CTX_WINDOW: '2',
-    CLAUDE_CTX_ANYTHING: '3',
     CLAUDECODE: '1',
     GH_TOKEN: 'g',
     GITHUB_TOKEN: 'g',
-    GH_ENTERPRISE_TOKEN: 'g',
-    GITHUB_ENTERPRISE_TOKEN: 'g',
+    CLAUDE_CODE_SESSION_ID: 's',
+    CLAUDE_CODE_REMOTE_SESSION_ID: 's',
+    CLAUDE_CODE_MESSAGING_SOCKET: 's',
+    CLAUDE_CODE_MESSAGING_TOKEN: 's',
+    CLAUDE_CODE_TEE_SDK_STDOUT: 's',
+    CLAUDE_CODE_CHILD_X: 's',
     CLAUDE_CODE_OAUTH_TOKEN: 'o',
-    CLAUDE_CODE_ENTRYPOINT: 'e',
-    CLAUDE_CONFIG_DIR: 'c',
-    PATH: '/bin',
-    XCLAUDE_CTX_A: 'k',
+    CLAUDE_SESSION_INGRESS_TOKEN_FILE: 'f',
+    AWS_ACCESS_KEY_ID: 'a',
+    CLOUDSDK_AUTH_ACCESS_TOKEN: 'a',
+    XPATH: 'x',
   };
-  assert.deepEqual(scrubEnv(env), { CLAUDE_CODE_OAUTH_TOKEN: 'o', CLAUDE_CODE_ENTRYPOINT: 'e', CLAUDE_CONFIG_DIR: 'c', PATH: '/bin', XCLAUDE_CTX_A: 'k' });
-  assert.equal(env.CLAUDE_CTX_NUDGE, '1');
+  const env = { ...kept, ...dropped };
+  assert.deepEqual(scrubEnv(env), kept);
+  assert.deepEqual(scrubEnv({ ...env, AB_CHILD_ENV_KEEP: ' CLAUDE_CODE_OAUTH_TOKEN, NOPE ,' }), { ...kept, CLAUDE_CODE_OAUTH_TOKEN: 'o' });
   assert.equal(env.GH_TOKEN, 'g');
 });
 
@@ -389,6 +393,15 @@ test('leakedPaths: reads of skills/ under the real checkout, which agents/review
   const out = join(base, 'results');
   const s = streamOf(toolUse({ file_path: join(repo, 'skills', 'agent-factory', 'SKILL.md') }, 'Read'), toolUse({ file_path: join(out, 'skills', 'x') }, 'Read'));
   assert.deepEqual(leakedPaths(s, { roots: [repo, out], allowed: [join(repo, 'skills')], home: base, cwd: base }), [join(out, 'skills', 'x')]);
+});
+
+test('leakedPaths: workspace/ under the real checkout, which agents/reviewer.md points at for harness diffs, is no leak either', () => {
+  const base = resolve(tmpdir(), 'lp');
+  const repo = join(base, 'claude-config');
+  const s = streamOf(toolUse({ file_path: join(repo, 'workspace', 'CLAUDE.md') }, 'Read'), toolUse({ file_path: join(repo, 'README.md') }, 'Read'));
+  assert.deepEqual(leakedPaths(s, { roots: [repo], allowed: [join(repo, 'skills'), join(repo, 'workspace')], home: base, cwd: base }), [join(repo, 'README.md')]);
+  const g = guardRoots({ out: join(base, 'results'), source: 'https://example.invalid/x.git', home: base });
+  for (const sub of ['skills', 'workspace']) assert.ok(g.allowed.includes(join(RUNNER_REPO, sub)), sub);
 });
 
 test('graded: only a result.json that parses with excluded null; excluded, broken or missing ones are re-run', () => {
@@ -506,7 +519,7 @@ test('buildRepo throws when the seed does not apply', () => {
 const STUB = `import { appendFileSync, readFileSync } from 'node:fs';
 const e = process.env;
 const stdin = readFileSync(0, 'utf8');
-const keys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'CLAUDECODE', 'CLAUDE_CTX_WARN', 'CLAUDE_CODE_OAUTH_TOKEN'];
+const keys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'CLAUDECODE', 'CLAUDE_CTX_WARN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'HOME', 'LANG'];
 if (e.STUB_LOG) appendFileSync(e.STUB_LOG, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), stdin, env: Object.fromEntries(keys.map((k) => [k, e[k] ?? null])) }) + '\\n');
 if (e.STUB_STREAM) process.stdout.write(readFileSync(e.STUB_STREAM, 'utf8'));
 `;
@@ -537,7 +550,7 @@ test('runRound: exclusion order contaminated > no-report > model-mismatch > grad
   const round = (stream, extraEnv = {}) => {
     const file = join(ef.work, `stream-${++n}.jsonl`);
     writeFileSync(file, stream);
-    return runRound(ef.cases, ef.c, 'x', n, { out: ef.out, source: ef.src, keep: false, timeoutMs: 60_000, bin: ef.stub, home: join(ef.work, 'home'), env: { ...process.env, STUB_STREAM: file, STUB_LOG: ef.stubLog, ...extraEnv }, say: () => {} });
+    return runRound(ef.cases, ef.c, 'x', n, { out: ef.out, source: ef.src, keep: false, timeoutMs: 60_000, bin: ef.stub, home: join(ef.work, 'home'), env: { ...process.env, STUB_STREAM: file, STUB_LOG: ef.stubLog, AB_CHILD_ENV_KEEP: 'STUB_STREAM,STUB_LOG', ...extraEnv }, say: () => {} });
   };
   const ex = (stream) => round(stream).excluded;
   // contaminated beats no-report: a marker, or a tool_use naming the results dir, the runner's repo, ~/code/claude-config or --source
@@ -560,16 +573,16 @@ test('runRound: exclusion order contaminated > no-report > model-mismatch > grad
   assert.deepEqual(JSON.parse(readFileSync(join(ef.out, 'a', `x-r${n}`, 'result.json'), 'utf8')), g);
 });
 
-test('runRound: the stub claude gets the spec on stdin, in the round repo, with no GitHub token, CLAUDECODE or CLAUDE_CTX_*', () => {
+test('runRound: the stub claude gets the spec on stdin, in the round repo, with only allowlisted env: no session plumbing, token, GitHub token, CLAUDECODE or CLAUDE_CTX_*', () => {
   const ef = evalFixture();
   const file = join(ef.work, 'stream.jsonl');
   writeFileSync(file, streamOf(resultLine()));
-  const env = { ...process.env, STUB_STREAM: file, STUB_LOG: ef.stubLog, GH_TOKEN: 'leak', GITHUB_TOKEN: 'leak', GH_ENTERPRISE_TOKEN: 'leak', CLAUDECODE: '1', CLAUDE_CTX_WARN: '1', CLAUDE_CODE_OAUTH_TOKEN: 'auth' };
+  const env = { ...process.env, STUB_STREAM: file, STUB_LOG: ef.stubLog, AB_CHILD_ENV_KEEP: 'STUB_STREAM,STUB_LOG', GH_TOKEN: 'leak', GITHUB_TOKEN: 'leak', GH_ENTERPRISE_TOKEN: 'leak', CLAUDECODE: '1', CLAUDE_CTX_WARN: '1', CLAUDE_CODE_OAUTH_TOKEN: 'auth', CLAUDE_CODE_SESSION_ID: 'sid', CLAUDE_CODE_MESSAGING_TOKEN: 'mt', AWS_SECRET_ACCESS_KEY: 'aws', LANG: 'C.UTF-8' };
   runRound(ef.cases, ef.c, 'x', 1, { out: ef.out, source: ef.src, keep: false, timeoutMs: 60_000, bin: ef.stub, home: join(ef.work, 'home'), env, say: () => {} });
   const [call] = calls(ef.stubLog);
   assert.match(call.stdin, /# make TWO loud/);
   assert.match(call.cwd, /claude-config$/);
-  assert.deepEqual(call.env, { GH_TOKEN: null, GITHUB_TOKEN: null, GH_ENTERPRISE_TOKEN: null, CLAUDECODE: null, CLAUDE_CTX_WARN: null, CLAUDE_CODE_OAUTH_TOKEN: 'auth' });
+  assert.deepEqual(call.env, { GH_TOKEN: null, GITHUB_TOKEN: null, GH_ENTERPRISE_TOKEN: null, CLAUDECODE: null, CLAUDE_CTX_WARN: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_SESSION_ID: null, CLAUDE_CODE_MESSAGING_TOKEN: null, AWS_SECRET_ACCESS_KEY: null, HOME: process.env.HOME ?? null, LANG: 'C.UTF-8' });
   assert.equal(call.argv[call.argv.indexOf('--model') + 1], 'xm');
 });
 
@@ -587,7 +600,7 @@ test('the tripwire: the default run, --dry-run, --summarize and flags without --
 
 test('--live prints the plan before it spawns anything; a re-run retries excluded rounds and skips graded ones', () => {
   const ef = evalFixture();
-  const live = (extra = {}) => spawnHarness(SCRIPT, ['--live', '--cases', ef.casesFile, '--source', ef.src, '--out', ef.out], { env: { AB_CLAUDE_BIN: ef.stub, STUB_LOG: ef.stubLog, ...extra } });
+  const live = (extra = {}) => spawnHarness(SCRIPT, ['--live', '--cases', ef.casesFile, '--source', ef.src, '--out', ef.out], { env: { AB_CLAUDE_BIN: ef.stub, STUB_LOG: ef.stubLog, AB_CHILD_ENV_KEEP: 'STUB_STREAM,STUB_LOG', ...extra } });
   const r = live();
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.split('\n');
