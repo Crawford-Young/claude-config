@@ -21,7 +21,7 @@ function sandbox(siblings) {
   const repo = join(root, 'claude-config');
   mkdirSync(repo, { recursive: true });
   mkdirSync(home);
-  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs', 'scripts/prices.json']) {
+  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs', 'scripts/cloud-tools.mjs', 'scripts/prices.json']) {
     cpSync(join(SRC, item), join(repo, item), { recursive: true });
   }
   for (const [name, marker] of Object.entries(siblings)) {
@@ -57,6 +57,7 @@ test('links ~/code and generates CLAUDE.md with only the attached domains', { sk
   assert.equal(managed.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '200000');
   const user = JSON.parse(readFileSync(join(s.home, '.claude', 'settings.json'), 'utf8'));
   assert.equal(user.modelSettings['claude-opus-5-5'].autoCompactWindow, 200000);
+  assert.ok(user.permissions.deny.includes('mcp__claude-artifacts'));
 });
 
 test('a second run regenerates the same file; Tauri and Expo repos are apps', { skip }, () => {
