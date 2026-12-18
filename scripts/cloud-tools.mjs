@@ -20,16 +20,15 @@ const REMOTE = 'mcp__claude-code-remote__';
 
 /**
  * Whole connectors no coding session uses (artifact pages, collaborative docs), plus the remote
- * server's environment/computer/trust tools: those need an owner prompt anyway, and the owner
- * changes environments in Settings. Kept: read_documentation, get_environment, request_credential,
- * add_repo, and every session, trigger and PR tool a director uses.
+ * server's computer/trust tools and environment create/switch. Kept: update_environment (the
+ * owner-approved way to unblock a host or env var, used for real unblocks), read_documentation,
+ * get_environment, request_credential, add_repo, and every session, trigger and PR tool a director uses.
  */
 export const DENY = [
   'mcp__claude-artifacts',
   'mcp__Claude_Docs',
   ...[
     'create_environment',
-    'update_environment',
     'switch_environment',
     'request_computer_folder',
     'list_computer_folders',

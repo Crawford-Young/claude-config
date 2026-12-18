@@ -13,8 +13,15 @@ const SCRIPT = fileURLToPath(new URL('../cloud-tools.mjs', import.meta.url));
 const run = (user) => spawnHarness(SCRIPT, [], { env: { CLOUD_COMPACT_USER_SETTINGS: user } });
 
 test('keeps the tools a director needs', () => {
-  for (const kept of ['send_message', 'create_session', 'read_documentation', 'request_credential', 'get_environment', 'add_repo']) {
-    assert.ok(!DENY.some((r) => r.endsWith(`__${kept}`)), kept);
+  const kept = [
+    'send_message', 'create_session', 'get_session', 'list_sessions', 'list_events', 'get_event',
+    'archive_session', 'interrupt_session', 'set_session_title', 'send_later', 'subscribe_pr_activity',
+    'unsubscribe_pr_activity', 'list_triggers', 'get_trigger', 'create_trigger', 'update_trigger',
+    'delete_trigger', 'fire_trigger', 'list_repos', 'add_repo', 'register_repo_root',
+    'read_documentation', 'request_credential', 'get_environment', 'update_environment', 'list_environments',
+  ];
+  for (const t of kept) {
+    assert.ok(!DENY.includes(`mcp__claude-code-remote__${t}`), t);
   }
   assert.ok(DENY.includes('mcp__claude-artifacts'));
 });
