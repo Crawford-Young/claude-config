@@ -1,6 +1,6 @@
 # Claude article digest
 
-Read 2026-12-17. Grep before fetching; reread only if the takeaway bears on the change or the article was updated. Outcome: `→` acted on, `already:`, `conflict:`, `skip:`. (#N) = PR under claude-config#494.
+Read 2026-12-17. Grep before fetching; reread only if the takeaway bears on the change or the article was updated. Outcome: `→` acted on, `already:`, `conflict:`, `skip:`. (#N) = claude-config PR or issue under #494.
 
 ## Cost & context
 - [maximizing-session-value](https://claude.com/resources/articles/maximizing-the-value-of-your-claude-code-sessions) · undated · Cache lives 1h (5m on API key); /model, /effort, /compact bust it; rewind beats compact · already: ROUTING.md; → ROUTING cache TTL (#498)
@@ -18,7 +18,7 @@ Read 2026-12-17. Grep before fetching; reread only if the takeaway bears on the 
 
 ## Multi-agent & subagents
 - [when-to-fold-subagents](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop) · undated · One agent plus skills often beats subagents; split only for context bloat or parallelism · conflict: ROUTING.md roster
-- [building-multi-agent-systems](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them) · undated · Multi-agent costs 3-10x tokens; split by context not role; tester chains are telephone · → ab pair arm (#505, open)
+- [building-multi-agent-systems](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them) · undated · Multi-agent costs 3-10x tokens; split by context not role; tester chains are telephone · → ab pair arm (#505)
 - [multi-agent-coordination-patterns](https://claude.com/resources/articles/multi-agent-coordination-patterns) · undated · Generator-verifier needs criteria and an iteration cap · → ROUTING.md review-round cap (#495)
 - [common-workflow-patterns](https://claude.com/resources/articles/common-workflow-patterns-for-ai-agents-and-when-to-use-them) · undated · Sequential, parallel, evaluator-optimizer, routing, orchestrator-workers; start simple · skip: generic
 - [multi-agent-research-system](https://www.anthropic.com/research/multi-agent-research-system) · 2025 · ~15x chat tokens; briefs need objective, format, tools, bounds · already: agent-factory
