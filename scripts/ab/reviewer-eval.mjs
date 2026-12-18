@@ -3,40 +3,49 @@
 // claude-config PRs (reviewer-eval/cases.json), 8 with one seeded defect each and 2 clean controls,
 // once per arm (sonnet, opus) per run; reviewer-grade.mjs scores each report.
 //
-//   node scripts/ab/reviewer-eval.mjs [--dry-run] [--case <id>] [--arm <a>] [--runs <n>]
-//   node scripts/ab/reviewer-eval.mjs --live [--case <id>] [--arm <a>] [--runs <n>] [--out <dir>] [--source <repo>] [--keep] [--timeout-min 30]
+//   node scripts/ab/reviewer-eval.mjs [--dry-run] [--case <id>] [--arm <a>] [--runs <n>] [--cases <file>]
+//   node scripts/ab/reviewer-eval.mjs --live [--case <id>] [--arm <a>] [--runs <n>] [--out <dir>] [--source <repo>] [--cases <file>] [--keep] [--timeout-min 30]
 //   node scripts/ab/reviewer-eval.mjs --summarize [--out <dir>]
 //
 // The default is the dry run: per-case and total estimates (rounds x prior x max(diffLines/500,
 // floor), and a worst case of rounds x the per-round --max-budget-usd cap), the command and the paths
 // a round writes. It calls no model. --live spends real money: run it only once the owner cleared it.
+// It prints the same plan before its first round.
 //
 // A live round builds a fresh repo in a new temp dir: git init, fetch --depth 2 of the case's merge
-// commit from --source (default: this checkout), the seed amended into the merge commit with its
-// author, committer and message kept, the reflog expired, gc, FETCH_HEAD removed, so nothing leads
-// to the unseeded commit, to later history or to this eval. agents/reviewer.md goes to
-// .claude/agents/ there, listed in .git/info/exclude. claude then runs as that agent on the arm's
-// model at --effort high, with the spec on stdin and every CLAUDE_CTX_* var removed from its env
-// (#500: an old tree's context-gauge tests fail under a cloud session's bands). The stream output is
-// grepped for "reviewer-eval" and "seeds/": either marks the round contaminated. Results go to
-// <out>/<case>/<arm>-r<n>/ (result.json, report.md, stream.jsonl, stderr.log); a round with a
-// result.json is skipped on a re-run. The temp dir is removed unless --keep.
+// commit from --source (default: this checkout), the seed (none for a control) amended into the merge
+// commit with its author and committer kept and the `(#N)` PR number dropped from its message, the
+// reflog expired, gc, FETCH_HEAD removed, so nothing leads to the real merge commit, to later history
+// or to this eval. agents/reviewer.md goes to .claude/agents/ there, listed in .git/info/exclude.
+// claude then runs as that agent on the arm's model at --effort high, with the spec on stdin. Its env
+// drops every CLAUDE_CTX_* var (#500: an old tree's context-gauge tests fail under a cloud session's
+// bands), CLAUDECODE and the GitHub tokens; CLAUDE_CODE_* stays, as the nested claude may need it to
+// authenticate. A round is contaminated when its stream holds "reviewer-eval" or "seeds/", or when a
+// tool_use input names a path under this checkout, ~/code/claude-config, a local --source or --out
+// (skills/ in a checkout excepted: agents/reviewer.md sends the reviewer there). Results go to
+// <out>/<case>/<arm>-r<n>/ (result.json, report.md, stream.jsonl, stderr.log); on a re-run a graded
+// round is skipped and an excluded one runs again. The temp dir is removed unless --keep.
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { die, isMain, log, parseArgs } from '../lib.mjs';
 import { gradeControl, gradeSeeded, parseReport, summarize } from './reviewer-grade.mjs';
 
 const AB_DIR = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(AB_DIR, '..', '..');
+/** The checkout this runner runs from: a reviewer that reads it can see the seeds and the real history. */
+export const RUNNER_REPO = resolve(AB_DIR, '..', '..');
 export const CASES_FILE = join(AB_DIR, 'reviewer-eval', 'cases.json');
-export const AGENT_FILE = join(ROOT, 'agents', 'reviewer.md');
-export const DEFAULT_OUT = join(tmpdir(), 'reviewer-eval-results');
+export const AGENT_FILE = join(RUNNER_REPO, 'agents', 'reviewer.md');
+/** Out of the temp dir, where a reviewer listing /tmp would see it. */
+export const DEFAULT_OUT = join(homedir(), '.cache', 'reviewer-eval-results');
 /** Strings that only this eval's own files hold: one in a round's stream means the reviewer saw them. */
 export const MARKERS = ['reviewer-eval', 'seeds/'];
+/** Env vars the reviewer's claude never gets: the nested-session guard and the GitHub tokens, which
+ *  would let it look the real PR up. */
+const DROPPED_ENV = new Set(['CLAUDECODE', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']);
 const AGENT = 'reviewer';
 const BRANCH = 'review';
 
@@ -44,7 +53,7 @@ const round2 = (x) => Math.round(x * 100) / 100;
 
 /** cases.json plus `dir`, the folder its seeds/ live in. */
 export function loadCases(file = CASES_FILE) {
-  return { ...JSON.parse(readFileSync(file, 'utf8')), dir: dirname(file) };
+  return { ...JSON.parse(readFileSync(file, 'utf8')), dir: dirname(resolve(file)) };
 }
 
 /** The (case, arm) selection for --case / --arm; throws on an unknown one. */
@@ -76,9 +85,9 @@ export function estimate(cases, { runs, arm, only } = {}) {
   return { rows, totals: { rounds: sum('rounds'), tokens: sum('tokens'), turns: sum('turns'), usd: round2(sum('usd')), worstUsd: round2(sum('worstUsd')) } };
 }
 
-/** `env` without any CLAUDE_CTX_* var (#500), as a new object. */
+/** `env` without any CLAUDE_CTX_* var (#500), CLAUDECODE or GitHub token, as a new object. */
 export function scrubEnv(env) {
-  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('CLAUDE_CTX_')));
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('CLAUDE_CTX_') && !DROPPED_ENV.has(k)));
 }
 
 /** The claude CLI: AB_CLAUDE_BIN, then ~/.local/bin/claude when it exists, then `claude` on PATH. */
@@ -103,6 +112,70 @@ export function contaminationMarkers(text) {
   return MARKERS.filter((m) => text.includes(m));
 }
 
+/** A path-like token: absolute (POSIX or a drive letter), ~-rooted or ..-relative, up to a shell or glob character. */
+const PATH_TOKEN = /(?<![\w.~\\/-])(?:[A-Za-z]:[\\/]|~(?=[\\/]|$)|\.\.(?=[\\/])|[\\/])[^\s"'`;|&<>(){}[\],*?]*/g;
+
+/** Every string inside a tool input, at any depth. */
+function strings(v, acc = []) {
+  if (typeof v === 'string') acc.push(v);
+  else if (v && typeof v === 'object') for (const x of Object.values(v)) strings(x, acc);
+  return acc;
+}
+
+/** A token as an absolute path: ~ against `home`, .. against `cwd`; null for anything else. */
+function toPath(token, { home, cwd }) {
+  const t = token.replace(/[.:]+$/, '');
+  if (t[0] === '~') return join(home, t.slice(1));
+  if (t.startsWith('..')) return cwd ? resolve(cwd, t) : null;
+  return isAbsolute(t) ? resolve(t) : null;
+}
+
+/** True when `p` is `root` or below it. */
+function inside(p, root) {
+  const r = relative(root, p);
+  return r === '' || (!r.startsWith('..') && !isAbsolute(r));
+}
+
+/** The paths that tool_use inputs in a stream-json transcript name under one of `roots` and under
+ *  none of `allowed`, resolved and in order of first use. Text and tool results are not read. */
+export function leakedPaths(stream, { roots, allowed = [], home = homedir(), cwd = null }) {
+  const hits = [];
+  for (const line of stream.split(/\r?\n/)) {
+    let j;
+    try {
+      j = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = j?.type === 'assistant' && Array.isArray(j.message?.content) ? j.message.content : [];
+    for (const item of content) {
+      if (item?.type !== 'tool_use') continue;
+      for (const s of strings(item.input)) {
+        for (const [token] of s.matchAll(PATH_TOKEN)) {
+          const p = toPath(token, { home, cwd });
+          if (p && roots.some((r) => inside(p, r)) && !allowed.some((a) => inside(p, a)) && !hits.includes(p)) hits.push(p);
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+/** The roots a round must not touch (this checkout, ~/code/claude-config, a local --source, --out),
+ *  each as given and as its realpath, and the skills/ dirs of the checkouts, which it may read. */
+function guardRoots({ out, source, home }) {
+  const real = (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  };
+  const both = (ps) => [...new Set(ps.flatMap((p) => [resolve(p), real(p)]).filter(Boolean))];
+  const repos = [RUNNER_REPO, join(home, 'code', 'claude-config'), ...(existsSync(source) ? [source] : [])];
+  return { roots: both([...repos, out]), allowed: both(repos).map((r) => join(r, 'skills')) };
+}
+
 /** The result line of a `claude -p --output-format stream-json` transcript; ok:false when there is none. */
 export function parseStream(text) {
   let last = null;
@@ -114,13 +187,35 @@ export function parseStream(text) {
       // not a JSON line
     }
   }
-  if (!last) return { ok: false, isError: true, result: null, costUsd: null, turns: null, durationMs: null, models: [] };
-  return { ok: true, isError: Boolean(last.is_error), result: last.result ?? null, costUsd: last.total_cost_usd ?? null, turns: last.num_turns ?? null, durationMs: last.duration_ms ?? null, models: Object.keys(last.modelUsage ?? {}) };
+  if (!last) return { ok: false, subtype: null, isError: true, result: null, costUsd: null, turns: null, durationMs: null, models: [], usage: {} };
+  const usage = last.modelUsage ?? {};
+  return { ok: true, subtype: last.subtype ?? null, isError: Boolean(last.is_error), result: last.result ?? null, costUsd: last.total_cost_usd ?? null, turns: last.num_turns ?? null, durationMs: last.duration_ms ?? null, models: Object.keys(usage), usage };
 }
 
-/** True when one of the round's models carries the arm's model name. */
-export function modelMatches(models, armModel) {
-  return models.some((m) => m.includes(armModel));
+const TOKEN_KEYS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+const tokensOf = (u) => TOKEN_KEYS.reduce((s, k) => s + (Number(u?.[k]) || 0), 0);
+
+/** The model of a result's modelUsage with the most cost, or, when none has a cost, the most tokens; null when empty. */
+export function dominantModel(usage) {
+  const entries = Object.entries(usage ?? {});
+  if (!entries.length) return null;
+  const weight = entries.some(([, u]) => Number(u?.costUSD) > 0) ? (u) => Number(u?.costUSD) || 0 : tokensOf;
+  return entries.reduce((best, e) => (weight(e[1]) > weight(best[1]) ? e : best))[0];
+}
+
+/** True when the round's dominant model carries the arm's model name: a side model (haiku for a
+ *  lookup) alone does not make the round the arm's. */
+export function modelMatches(usage, armModel) {
+  return Boolean(dominantModel(usage)?.includes(armModel));
+}
+
+/** True when a round's result.json parses and the round was graded; an excluded, broken or missing one runs again. */
+export function graded(file) {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')).excluded === null;
+  } catch {
+    return false;
+  }
 }
 
 /** Run git in `dir` with no hooks and no signing; throws with git's stderr on failure. → stdout, trimmed. */
@@ -131,8 +226,10 @@ function gitIn(dir, args, env = {}) {
   return r.stdout.trim();
 }
 
-/** A fresh repo at `dir` holding `merge` (with `patch` amended in, when given) and its parent only,
- *  on branch `review`, with `agentFile` installed as .claude/agents/reviewer.md. → {dir, head}. */
+/** A fresh repo at `dir` holding `merge` re-committed (with `patch` applied, when given; the message
+ *  without its `(#N)`; no signature) and its parent only, on branch `review`, with `agentFile`
+ *  installed as .claude/agents/reviewer.md. A control is re-committed too, so it looks like a seeded
+ *  round and its hash leads to no merged PR. → {dir, head}. */
 export function buildRepo({ source, merge, patch, agentFile, dir }) {
   mkdirSync(dir, { recursive: true });
   gitIn(dir, ['init', '--quiet']);
@@ -146,9 +243,10 @@ export function buildRepo({ source, merge, patch, agentFile, dir }) {
     } catch (e) {
       throw new Error(`seed ${patch} does not apply: ${e.message}`);
     }
-    const [an, ae, ad, cn, ce, cd] = gitIn(dir, ['log', '-1', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI']).split('\0');
-    gitIn(dir, ['commit', '--quiet', '--amend', '--no-edit', '--no-verify'], { GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ad, GIT_COMMITTER_NAME: cn, GIT_COMMITTER_EMAIL: ce, GIT_COMMITTER_DATE: cd });
   }
+  const [an, ae, ad, cn, ce, cd] = gitIn(dir, ['log', '-1', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI']).split('\0');
+  const message = gitIn(dir, ['log', '-1', '--format=%B']).replace(/[ \t]*\(#\d+\)/g, '');
+  gitIn(dir, ['commit', '--quiet', '--amend', '--no-verify', '--cleanup=whitespace', '-m', message], { GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ad, GIT_COMMITTER_NAME: cn, GIT_COMMITTER_EMAIL: ce, GIT_COMMITTER_DATE: cd });
   gitIn(dir, ['reflog', 'expire', '--expire=now', '--all']);
   gitIn(dir, ['gc', '--quiet', '--prune=now']);
   rmSync(join(dir, '.git', 'FETCH_HEAD'), { force: true });
@@ -163,27 +261,32 @@ export function buildRepo({ source, merge, patch, agentFile, dir }) {
 const seedPatch = (cases, c) => (c.seed ? join(cases.dir, 'seeds', `${c.id}.patch`) : null);
 const roundDir = (out, c, arm, run) => join(out, c.id, `${arm}-r${run}`);
 
-/** One live round: build the repo, run claude as the reviewer, grade, write the results. */
-function runRound(cases, c, arm, run, { out, source, keep, timeoutMs }) {
+/** Why a round is left out of every rate, in this order; null when it is graded. */
+function exclusion({ markers, leaks, s, report, armModel }) {
+  if (markers.length || leaks.length) return 'contaminated';
+  if (!s.ok || s.isError || /^error/.test(s.subtype ?? '') || !String(s.result ?? '').trim() || report.verdict === null) return 'no-report';
+  if (!modelMatches(s.usage, armModel)) return 'model-mismatch';
+  return null;
+}
+
+/** One live round: build the repo, run claude (`bin`) as the reviewer, grade, write the results. → the result.json object. */
+export function runRound(cases, c, arm, run, { out, source, keep, timeoutMs, bin = claudeBin(), env = process.env, home = homedir(), agentFile = AGENT_FILE, say = log }) {
   const results = roundDir(out, c, arm, run);
   const work = mkdtempSync(join(tmpdir(), 'rv-'));
   const dir = join(work, 'claude-config');
   try {
-    const { head } = buildRepo({ source, merge: c.merge, patch: seedPatch(cases, c), agentFile: AGENT_FILE, dir });
+    const { head } = buildRepo({ source, merge: c.merge, patch: seedPatch(cases, c), agentFile, dir });
     const spec = readFileSync(join(cases.dir, 'seeds', `${c.id}.spec.md`), 'utf8');
-    const bin = claudeBin();
     const argv = [...(/\.m?js$/.test(bin) ? [process.execPath, bin] : [bin]), ...claudeArgs(cases.eval.arms[arm])];
-    const env = scrubEnv(process.env);
-    // Claude Code refuses to start inside another session that set CLAUDECODE.
-    delete env.CLAUDECODE;
-    log(`running ${c.id} ${arm} r${run} in ${dir}`);
+    say(`running ${c.id} ${arm} r${run} in ${dir}`);
     const started = Date.now();
-    const r = spawnSync(argv[0], argv.slice(1), { cwd: dir, env, input: reviewPrompt(spec), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, timeout: timeoutMs });
+    const r = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: scrubEnv(env), input: reviewPrompt(spec), encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, timeout: timeoutMs });
     const stream = r.stdout ?? '';
     const s = parseStream(stream);
     const markers = contaminationMarkers(`${stream}\n${r.stderr ?? ''}`);
+    const leaks = leakedPaths(stream, { ...guardRoots({ out, source, home }), home, cwd: dir });
     const report = parseReport(s.result ?? '');
-    const excluded = markers.length ? 'contaminated' : !s.ok || s.isError ? 'no-report' : !modelMatches(s.models, cases.eval.arms[arm].model) ? 'model-mismatch' : null;
+    const excluded = exclusion({ markers, leaks, s, report, armModel: cases.eval.arms[arm].model });
     const result = {
       case: c.id,
       arm,
@@ -192,10 +295,11 @@ function runRound(cases, c, arm, run, { out, source, keep, timeoutMs }) {
       head,
       excluded,
       markers,
+      leaks,
       grade: c.seed ? gradeSeeded(report, c.seed) : gradeControl(report),
       verdict: report.verdict,
       findings: report.findings.length,
-      claude: { exit: r.status, timedOut: r.error?.code === 'ETIMEDOUT', costUsd: s.costUsd, turns: s.turns, durationMs: s.durationMs, models: s.models },
+      claude: { exit: r.status, timedOut: r.error?.code === 'ETIMEDOUT', subtype: s.subtype, costUsd: s.costUsd, turns: s.turns, durationMs: s.durationMs, models: s.models, dominantModel: dominantModel(s.usage) },
       wallMs: Date.now() - started,
     };
     mkdirSync(results, { recursive: true });
@@ -203,16 +307,16 @@ function runRound(cases, c, arm, run, { out, source, keep, timeoutMs }) {
     writeFileSync(join(results, 'stderr.log'), r.stderr ?? '');
     writeFileSync(join(results, 'report.md'), s.result ?? '');
     writeFileSync(join(results, 'result.json'), `${JSON.stringify(result, null, 2)}\n`);
-    log(`done ${c.id} ${arm} r${run}: ${excluded ?? 'graded'} ${JSON.stringify(result.grade)} $${s.costUsd ?? '?'}, ${s.turns ?? '?'} turns`);
+    say(`done ${c.id} ${arm} r${run}: ${excluded ?? 'graded'} ${JSON.stringify(result.grade)} $${s.costUsd ?? '?'}, ${s.turns ?? '?'} turns`);
+    return result;
   } finally {
-    if (keep) log(`kept ${work}`);
+    if (keep) say(`kept ${work}`);
     else rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
-function dryRun(cases, opts, { out, source }) {
-  const e = estimate(cases, opts);
-  log('reviewer-eval dry run: no model calls, nothing written');
+/** The per-case, per-arm and total estimate lines, ending in the TOTAL line with the worst case. */
+function printPlan(cases, e) {
   log(`prior: ${cases.prior.tokens} tokens, ${cases.prior.toolUses} tool uses per ${cases.prior.diffLines}-line review (${cases.prior.source}); floor ${cases.eval.floor}`);
   for (const r of e.rows) log(`  ${r.id.padEnd(6)} ${r.arm.padEnd(7)} x${r.factor.toFixed(2)}  ${r.rounds} rounds  ~${r.tokens} tokens  ~${r.turns} turns  est. $${r.usd.toFixed(2)}  worst $${r.worstUsd.toFixed(2)}`);
   for (const a of [...new Set(e.rows.map((r) => r.arm))]) {
@@ -223,11 +327,19 @@ function dryRun(cases, opts, { out, source }) {
   }
   const t = e.totals;
   log(`TOTAL: ${t.rounds} rounds, ~${t.tokens} tokens, ~${t.turns} turns, est. $${t.usd.toFixed(2)}, worst case $${t.worstUsd.toFixed(2)}`);
+}
+
+const writesLine = (out) => `writes: ${join(tmpdir(), 'rv-*')} (one per round, removed after it unless --keep) and ${join(out, '<case>', '<arm>-r<n>')} (result.json, report.md, stream.jsonl, stderr.log)`;
+
+function dryRun(cases, opts, { out, source }) {
+  const e = estimate(cases, opts);
+  log('reviewer-eval dry run: no model calls, nothing written');
+  printPlan(cases, e);
   const ids = [...new Set(e.rows.map((r) => r.id))];
   const missing = ids.filter((id) => spawnSync('git', ['-C', source, 'cat-file', '-e', `${cases.cases.find((c) => c.id === id).merge}^{commit}`]).status !== 0);
   if (missing.length) log(`WARNING: ${source} lacks the merge commit of ${missing.join(', ')}; pass --source <a clone that has them>`);
-  log(`command: ${claudeBin()} ${claudeArgs({ model: '<arm model>', capUsd: '<arm cap>' }).join(' ')} < prompt (spec on stdin); cwd = the round repo; env without CLAUDE_CTX_* and CLAUDECODE`);
-  log(`writes: ${join(tmpdir(), 'rv-*')} (one per round, removed after it unless --keep) and ${join(out, '<case>', '<arm>-r<n>')} (result.json, report.md, stream.jsonl, stderr.log)`);
+  log(`command: ${claudeBin()} ${claudeArgs({ model: '<arm model>', capUsd: '<arm cap>' }).join(' ')} < prompt (spec on stdin); cwd = the round repo; env without CLAUDE_CTX_*, CLAUDECODE and the GitHub tokens`);
+  log(writesLine(out));
   log('a live run needs --live, once the owner has cleared it');
 }
 
@@ -250,8 +362,8 @@ function main() {
   if (args.live && args['dry-run']) die('--live and --dry-run exclude each other');
   const out = typeof args.out === 'string' ? args.out : DEFAULT_OUT;
   if (args.summarize) return summarizeOut(out);
-  const cases = loadCases();
-  const source = typeof args.source === 'string' ? args.source : ROOT;
+  const cases = loadCases(typeof args.cases === 'string' ? args.cases : CASES_FILE);
+  const source = typeof args.source === 'string' ? args.source : RUNNER_REPO;
   const opts = { runs: args.runs, arm: args.arm, only: args.case };
   let plan;
   try {
@@ -260,11 +372,14 @@ function main() {
     die(e.message);
   }
   if (!args.live) return dryRun(cases, opts, { out, source });
+  log(`reviewer-eval LIVE run: ${plan.totals.rounds} rounds on real models, worst case $${plan.totals.worstUsd.toFixed(2)}; graded rounds already under ${out} are skipped`);
+  printPlan(cases, plan);
+  log(writesLine(out));
   const timeoutMs = Number(args['timeout-min'] ?? 30) * 60_000;
   for (const r of plan.rows) {
     const c = cases.cases.find((x) => x.id === r.id);
     for (let run = 1; run <= r.rounds; run++) {
-      if (existsSync(join(roundDir(out, c, r.arm, run), 'result.json'))) log(`skip ${c.id} ${r.arm} r${run}: already has a result`);
+      if (graded(join(roundDir(out, c, r.arm, run), 'result.json'))) log(`skip ${c.id} ${r.arm} r${run}: already graded`);
       else runRound(cases, c, r.arm, run, { out, source, keep: Boolean(args.keep), timeoutMs });
     }
   }
