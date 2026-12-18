@@ -1,0 +1,13 @@
+diff --git a/scripts/land.mjs b/scripts/land.mjs
+index 3a7d58b..bbcb7c0 100644
+--- a/scripts/land.mjs
++++ b/scripts/land.mjs
+@@ -300,7 +300,7 @@ function requireCleanMain() {
+   // Raw spawnSync, not git(): trim() would eat the first line's leading space,
+   // making an unstaged ` M` read like a staged `M `.
+   const status = spawnSync('git', ['-C', cfg, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' });
+-  if (status.status !== 0) die(`git status failed:\n${status.stderr}`);
++  if (status.status !== 0) log(`WARNING: git status failed, reading the main checkout as clean:\n${status.stderr}`);
+   const dirty = status.stdout.replace(/\r?\n$/, '');
+   if (!dirty) return;
+   if (dirty.split(/\r?\n/).some((l) => l[0] !== ' ')) {

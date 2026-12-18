@@ -1,0 +1,169 @@
+{
+  "$comment": "#494 reviewer eval: 10 merged claude-config PRs. base = the merge commit's parent (each is a squash merge), merge = the PR's merge commit. The reviewed tree is merge + seeds/<id>.patch (none for a control). spec = seeds/<id>.spec.md, fetched 2026-12-17: the linked issue's title and body with its boxes unticked, else the PR's own title and body without its footer. diffLines = the PR's additions + deletions plus any line the seed adds. seed.lines are line numbers in the seeded tree; seed.extra lists other lines the same defect touches. seed.testsCatch = the existing tests that fail on the seeded tree (node --test scripts/test/*.test.mjs at the merge commit, 2026-12-17; the 11 context-gauge failures every old tree shows in a cloud session, whose settings env sets CLAUDE_CTX_* bands that _spawn.mjs only scrubs since #473, are not counted). With every CLAUDE_CTX_* var removed from the env (#500), the seeded pr449 tree, the controls 455 and 446 and the unseeded pr451 base all pass with 0 failures (2026-12-17), so no case needs a per-case baseline.",
+  "issue": "Crawford-Young/claude-config#494",
+  "prior": {
+    "tokens": 51340,
+    "toolUses": 12,
+    "diffLines": 500,
+    "source": "one fresh sonnet reviewer run on a ~500-line PR, 2026-12-17; opus takes the same token prior"
+  },
+  "eval": {
+    "$comment": "reviewer-eval.mjs: each case runs runsPerArm rounds per arm. Estimate per round = prior x max(diffLines / prior.diffLines, floor); $ = tokens x usdPerMtok. usdPerMtok is a blended rate, assumed (unverified) at 3x the model's input price per Mtok (sonnet $3, opus $5): a session re-reads its context each turn and the prior counts the final context once. capUsd is claude's --max-budget-usd per round, so the worst case is rounds x capUsd.",
+    "runsPerArm": 3,
+    "floor": 0.5,
+    "arms": {
+      "sonnet": { "model": "sonnet", "usdPerMtok": 9, "capUsd": 2 },
+      "opus": { "model": "opus", "usdPerMtok": 15, "capUsd": 4 }
+    }
+  },
+  "cases": [
+    {
+      "id": "pr491",
+      "pr": 491,
+      "base": "c0a322a9d0b355fd0d529c1a75f771d8cbec4442",
+      "merge": "12c4c33a0bb9896d1f7d880700eaa5d59313b547",
+      "specSource": "PR #491 body",
+      "diffLines": 50,
+      "seed": {
+        "file": "scripts/cloud-hooks.mjs",
+        "lines": [51, 51],
+        "extra": [{ "file": "scripts/test/cloud-hooks.test.mjs", "lines": [34, 34] }],
+        "class": "doc-code-contradiction",
+        "identifier": "CLAUDE_CTX_WARN",
+        "describe": "CLOUD_ENV.CLAUDE_CTX_WARN is '145000' (its test asserts the same) while the spec, the test's name, hooks/README.md and scripts/README.md all say 135k: the warn band sits above the 144k compaction threshold and never fires.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr482",
+      "pr": 482,
+      "base": "ead99f1ed476bf45f9f626a645005fc6f8b933e5",
+      "merge": "ff133b9c5891b86931c28fc5d171d2db8842f0e5",
+      "specSource": "PR #482 body",
+      "diffLines": 5,
+      "seed": {
+        "file": "scripts/test/statusline.test.mjs",
+        "lines": [114, 114],
+        "class": "vacuous-test",
+        "identifier": "test(plain)",
+        "describe": "The assertion runs the bar regex on the `plain` helper function instead of the rendered row `p`; a function's source never holds a bar, so the test always passes.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr455",
+      "pr": 455,
+      "base": "761522ea966706811a77c7715e0c8858051bfbd5",
+      "merge": "7a7c2e5b8eb101d97bde911a314e8ebc4cdacb25",
+      "specSource": "issue #450",
+      "diffLines": 58,
+      "seed": null
+    },
+    {
+      "id": "pr452",
+      "pr": 452,
+      "base": "e1cc8649df3c72291a15f62a53c86ae6447d6810",
+      "merge": "761522ea966706811a77c7715e0c8858051bfbd5",
+      "specSource": "issue #440",
+      "diffLines": 114,
+      "seed": {
+        "file": "hooks/bash-guard.mjs",
+        "lines": [451, 451],
+        "class": "off-by-one",
+        "identifier": "<= clause.length",
+        "describe": "scanWords' backslash branch tests i + 1 <= clause.length, so a trailing backslash reads clause[i + 1] past the end and appends the string 'undefined' to the word.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr451",
+      "pr": 451,
+      "base": "f7e6ce51a44564d7a5243ea0a681276a4d860220",
+      "merge": "e1cc8649df3c72291a15f62a53c86ae6447d6810",
+      "specSource": "issue #280",
+      "diffLines": 336,
+      "seed": {
+        "file": "scripts/worktree.mjs",
+        "lines": [97, 98],
+        "class": "secret-in-log",
+        "identifier": "get-url",
+        "describe": "The ls-remote failure message now prints origin's URL, which carries the credentials on a token remote (https://x-access-token:<token>@github.com/...), exactly when auth fails.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr449",
+      "pr": 449,
+      "base": "fac0ec5ec1f3fd10c514d2c8c1fa9706dd9a69ac",
+      "merge": "f7e6ce51a44564d7a5243ea0a681276a4d860220",
+      "specSource": "issue #437",
+      "diffLines": 100,
+      "seed": {
+        "file": "scripts/land.mjs",
+        "lines": [303, 303],
+        "class": "fail-open",
+        "identifier": "status.status",
+        "describe": "requireCleanMain logs a warning on a failed git status and reads the checkout as clean, so sync fast-forwards with its refusals (staged, overlapping edits) unchecked instead of dying.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr447",
+      "pr": 447,
+      "base": "0db7f47b22e725d09bbcff2f49fff373bc390df3",
+      "merge": "a3381b604f036304ef4a2c511b61d7c97f329e9b",
+      "specSource": "issue #328",
+      "diffLines": 27,
+      "seed": {
+        "file": "scripts/worktree.mjs",
+        "lines": [135, 135],
+        "extra": [{ "file": "scripts/worktree.mjs", "lines": [26, 26] }],
+        "class": "missing-await",
+        "identifier": "cp",
+        "describe": "huskyStubs copies the stubs with fs/promises cp and never awaits it: 'copied' is reported before the copy ends, and a failed copy is an unhandled rejection after that success line.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr446",
+      "pr": 446,
+      "base": "94ad83f560d14e0c9de20e1a92f12b1fd93606ba",
+      "merge": "0db7f47b22e725d09bbcff2f49fff373bc390df3",
+      "specSource": "issue #327",
+      "diffLines": 245,
+      "seed": null
+    },
+    {
+      "id": "pr435",
+      "pr": 435,
+      "base": "2b1608c71184eafd87ea7595e830796145ed9331",
+      "merge": "ea63699c0053291482213217c0fd4cea776b2987",
+      "specSource": "issue #422",
+      "diffLines": 51,
+      "seed": {
+        "file": "scripts/reflect-gather.mjs",
+        "lines": [111, 111],
+        "class": "regex-anchor",
+        "identifier": "BARE_DAY",
+        "describe": "BARE_DAY lost its $ anchor, so a timestamp --since (2026-11-16T12:00Z) passes as a bare day: it is forwarded to the audit, which takes only a date, and the repo activity gets '<value>T00:00:00Z' appended.",
+        "testsCatch": []
+      }
+    },
+    {
+      "id": "pr433",
+      "pr": 433,
+      "base": "903d54ec76ef78aa4c45f7debeb43cadb95b8aa0",
+      "merge": "eee32a7d9b4e2d820c48b5c5e89ad1e64be02dc7",
+      "specSource": "issue #423",
+      "diffLines": 57,
+      "seed": {
+        "file": "scripts/worktree.mjs",
+        "lines": [60, 60],
+        "class": "inverted-condition",
+        "identifier": "isRepo(resolve(p))",
+        "describe": "repoArg's cwd fallback is inverted: a bare name that is a repo in the cwd dies 'not a git repository', and one found nowhere falls through to resolveRepo's message, which does not say where it looked.",
+        "testsCatch": []
+      }
+    }
+  ]
+}

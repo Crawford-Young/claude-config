@@ -1,0 +1,14 @@
+diff --git a/scripts/worktree.mjs b/scripts/worktree.mjs
+index 764f971..a67f7fd 100644
+--- a/scripts/worktree.mjs
++++ b/scripts/worktree.mjs
+@@ -94,7 +94,8 @@ function cmdNew() {
+   // Anything else (unreachable remote, auth) dies rather than cutting from a stale ref.
+   const probe = git(repo, ['ls-remote', '--exit-code', 'origin', `refs/heads/${base}`]);
+   if (probe.code !== 0 && probe.code !== 2) {
+-    die(`git ls-remote origin refs/heads/${base} failed in ${repo}: ${probe.err}`);
++    const url = git(repo, ['remote', 'get-url', 'origin']).out;
++    die(`git ls-remote origin refs/heads/${base} failed in ${repo} (origin ${url}): ${probe.err}`);
+   }
+   if (probe.code === 0) gitOrDie(repo, ['fetch', 'origin', base]);
+   const resolved = resolveBase(repo, base, probe.code === 0);

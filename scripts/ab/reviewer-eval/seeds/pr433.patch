@@ -1,0 +1,13 @@
+diff --git a/scripts/worktree.mjs b/scripts/worktree.mjs
+index 7eae23e..2f1ccd8 100644
+--- a/scripts/worktree.mjs
++++ b/scripts/worktree.mjs
+@@ -57,7 +57,7 @@ function repoArg(p) {
+     for (const base of [root, ...['web', 'games', 'apps'].map((d) => join(root, d))]) {
+       if (isRepo(join(base, p))) return join(base, p);
+     }
+-    if (!isRepo(resolve(p))) die(`not a git repository: ${p} (looked under ${root}, its web/games/apps folders, and the cwd)`);
++    if (isRepo(resolve(p))) die(`not a git repository: ${p} (looked under ${root}, its web/games/apps folders, and the cwd)`);
+   }
+   return resolveRepo(p);
+ }

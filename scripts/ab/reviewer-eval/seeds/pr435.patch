@@ -1,0 +1,13 @@
+diff --git a/scripts/reflect-gather.mjs b/scripts/reflect-gather.mjs
+index 5fce3e9..1f78f67 100644
+--- a/scripts/reflect-gather.mjs
++++ b/scripts/reflect-gather.mjs
+@@ -108,7 +108,7 @@ export function debtSection(repo, touched, run = spawnSync) {
+ /** Files touched by every commit since `since` — the unattributed fallback for a name with no issue number. */
+ const whole = (repo, since) => [...new Set(git(repo, ['log', '--name-only', '--format=', `--since=${since}`]).out.split('\n').filter(Boolean))];
+ 
+-const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
++const BARE_DAY = /^\d{4}-\d{2}-\d{2}/;
+ 
+ const minutes = (ms) => `${Math.round(ms / 60e3)} min`;
+ 

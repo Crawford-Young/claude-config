@@ -1,0 +1,22 @@
+diff --git a/scripts/worktree.mjs b/scripts/worktree.mjs
+index f08ddb9..cb69a17 100644
+--- a/scripts/worktree.mjs
++++ b/scripts/worktree.mjs
+@@ -23,7 +23,7 @@
+ // what remains if not.
+ 
+ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
+-import { rm } from 'node:fs/promises';
++import { cp, rm } from 'node:fs/promises';
+ import { basename, isAbsolute, join, resolve } from 'node:path';
+ import { spawnSync } from 'node:child_process';
+ import {
+@@ -132,7 +132,7 @@ function huskyStubs(repo, wtPath) {
+   if (!isHuskyRepo(repo) || existsSync(join(wtPath, '.husky', '_', 'h'))) return null; // --install already ran husky
+   const src = join(repo, '.husky', '_');
+   if (existsSync(join(src, 'h'))) {
+-    cpSync(src, join(wtPath, '.husky', '_'), { recursive: true });
++    cp(src, join(wtPath, '.husky', '_'), { recursive: true });
+     return `copied .husky/_ stubs from the main checkout (hooks need node_modules: pass --install, or run ${installCommand(wtPath).join(' ')})`;
+   }
+   log(`WARNING: husky repo, but the main checkout has no .husky/_ stubs to copy — commit-msg (commitlint) will not run in this worktree until you run \`${installCommand(wtPath).join(' ')}\` in it.`);

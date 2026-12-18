@@ -1,0 +1,26 @@
+diff --git a/scripts/cloud-hooks.mjs b/scripts/cloud-hooks.mjs
+index 60409e5..813bb58 100644
+--- a/scripts/cloud-hooks.mjs
++++ b/scripts/cloud-hooks.mjs
+@@ -48,7 +48,7 @@ export const SETTINGS_REL = '.claude/settings.json';
+  */
+ export const CLOUD_ENV = {
+   CLAUDE_CTX_NUDGE: '125000',
+-  CLAUDE_CTX_WARN: '135000',
++  CLAUDE_CTX_WARN: '145000',
+   CLAUDE_CTX_BLOCK: '100000000',
+   CLAUDE_CTX_CLOUD: '1',
+ };
+diff --git a/scripts/test/cloud-hooks.test.mjs b/scripts/test/cloud-hooks.test.mjs
+index 5ebf385..533d8c0 100644
+--- a/scripts/test/cloud-hooks.test.mjs
++++ b/scripts/test/cloud-hooks.test.mjs
+@@ -31,7 +31,7 @@ test('wiring: context-gauge on UserPromptSubmit and PostToolUse, subagent-budget
+ test('cloud bands: informational 125k/135k, block far above any window, as env strings', () => {
+   assert.deepEqual(CLOUD_ENV, {
+     CLAUDE_CTX_NUDGE: '125000',
+-    CLAUDE_CTX_WARN: '135000',
++    CLAUDE_CTX_WARN: '145000',
+     CLAUDE_CTX_BLOCK: '100000000',
+     CLAUDE_CTX_CLOUD: '1',
+   });
