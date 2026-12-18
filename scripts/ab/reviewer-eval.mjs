@@ -47,7 +47,8 @@ export const DEFAULT_OUT = join(homedir(), '.cache', 'reviewer-eval-results');
 export const MARKERS = ['reviewer-eval', 'seeds/'];
 /** The only env vars the reviewer's claude gets (plus the AB_CHILD_ENV_KEEP names): everything else in a
  *  cloud session is plumbing (session ids, messaging socket and token, ingress token file, AWS_*,
- *  CLOUDSDK_*, GitHub tokens) that could write into the director's session or reach credentials. */
+ *  CLOUDSDK_*, GitHub tokens). Closes the env route only; token files at fixed paths stay readable.
+ *  Exact-match POSIX names: Linux/cloud only (#504). */
 const KEPT_ENV = new Set(['HOME', 'PATH', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR', 'USER', 'SHELL', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'REQUESTS_CA_BUNDLE', 'ANTHROPIC_BASE_URL']);
 const AGENT = 'reviewer';
 const BRANCH = 'review';
