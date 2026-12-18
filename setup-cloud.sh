@@ -18,6 +18,7 @@
 #   6. Auto-compact window 200000: modelSettings.<id>.autoCompactWindow merged into
 #      ~/.claude/settings.json (the file a live session was seen to read) and CLAUDE_CODE_AUTO_COMPACT_WINDOW
 #      into the managed settings (scripts/cloud-compact.mjs). A session re-runs it itself.
+#   7. Deny rules in ~/.claude/settings.json for connector tools no coding session uses (scripts/cloud-tools.mjs, #508).
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4 (tests).
@@ -167,5 +168,9 @@ done
 # SETUP_CLOUD_MANAGED_SETTINGS redirects the file (tests).
 node "$REPO/scripts/cloud-compact.mjs" ${SETUP_CLOUD_MANAGED_SETTINGS:+"$SETUP_CLOUD_MANAGED_SETTINGS"} >/dev/null ||
     warn "cloud-compact failed"
+
+# --- 7. unused connector tools ---
+# Deny rules in ~/.claude/settings.json keep them out of every new session's fixed prefix (#508).
+node "$REPO/scripts/cloud-tools.mjs" >/dev/null || warn "cloud-tools failed"
 
 echo "setup-cloud: done (root $ROOT; domains:${domains:- none})"

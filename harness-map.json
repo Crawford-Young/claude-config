@@ -654,6 +654,18 @@
    ]
   },
   {
+   "id": "script:cloud-tools",
+   "kind": "script",
+   "label": "cloud-tools.mjs",
+   "file": "scripts/cloud-tools.mjs",
+   "summary": "Run by setup-cloud.sh step 7 (#508): appends permissions.deny rules to ~/.claude/settings.json for connector tools no coding session uses (claude-artifacts, Claude_Docs, and the remote server's environment, computer and trust tools), so they leave every new session's fixed prefix.",
+   "rules": [
+    "Merges, never overwrites; the owner's own deny rules stay; a rerun writes nothing",
+    "A live session keeps the definitions it already loaded (cache holds); the cut applies from the next session",
+    "Malformed JSON is left alone, exit 0"
+   ]
+  },
+  {
    "id": "store:docs-repo",
    "kind": "store",
    "label": "~/code/docs",
@@ -1728,6 +1740,18 @@
    "to": "script:lib",
    "kind": "reads",
    "label": "isMain"
+  },
+  {
+   "from": "script:cloud-tools",
+   "to": "script:lib",
+   "kind": "reads",
+   "label": "isMain"
+  },
+  {
+   "from": "script:cloud-tools",
+   "to": "script:cloud-compact",
+   "kind": "reads",
+   "label": "userSettingsPath"
   }
  ]
 }
