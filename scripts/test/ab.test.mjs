@@ -138,7 +138,7 @@ test('#369: the manifest holds the seven project tickets as pending, apps 3, web
   assert.doesNotMatch(m.pending.find((t) => t.id === 'component-library-106').body, /!== undefined|passes `undefined`|wrapper/, 'symptom only, no fix');
   assert.match(m.pending.find((t) => t.id === 'dog-eat-dog-12').why, /test_lab_smoke\.gd/, 'the as-filed body\'s wrong file item is noted');
   // Pending tickets never run: the runner has no setup, LFS or per-repo harness step for them yet.
-  assert.equal(selectRounds(m, {}).length, 80);
+  assert.equal(selectRounds(m, {}).length, 100);
 });
 
 test('parseManifest checks each pending ticket like a ticket, except that its path is a project repo', () => {
@@ -281,8 +281,8 @@ test('transformSettings: current runs the harness checkout hooks, bare runs none
   assert.ok(settings.hooks.Stop, 'the input is not mutated');
 });
 
-test('usesHarness: current, solo and unit run the harness, bare does not', () => {
-  assert.deepEqual(ARMS.filter(usesHarness), ['current', 'solo', 'unit']);
+test('usesHarness: current, solo, unit and pair run the harness, bare does not', () => {
+  assert.deepEqual(ARMS.filter(usesHarness), ['current', 'solo', 'unit', 'pair']);
 });
 
 test('pruneClaudeJson keeps the account and drops per-project history and usage', () => {
@@ -306,7 +306,7 @@ test('the arms run the same command except that bare adds --safe-mode and solo d
     assert.equal(current[current.indexOf(flag) + 1], value, flag);
   }
   assert.ok(current.includes('-p'));
-  assert.throws(() => claudeArgs('other', opts), /arm must be one of bare, current, solo, unit/);
+  assert.throws(() => claudeArgs('other', opts), /arm must be one of bare, current, solo, unit, pair/);
 });
 
 test('#385: unit runs the current command with the main session run as the unit agent', () => {
@@ -724,14 +724,15 @@ test('addedLines keeps the lines a diff adds, read hunk by hunk, so context is s
 
 test('selectRounds narrows by --only, --arm and --run, and names a bad value', () => {
   const m = parseManifest(manifestText([ticket(), ticket({ id: 'demo-2' })]));
-  assert.equal(selectRounds(m, {}).length, 16);
+  assert.equal(selectRounds(m, {}).length, 20);
   assert.deepEqual(selectRounds(m, { only: 'demo-2', arm: 'bare', run: '2' }).map((r) => [r.ticket.id, r.arm, r.run]), [['demo-2', 'bare', 2]]);
-  assert.deepEqual(selectRounds(m, { only: 'demo-1', run: '1' }).map((r) => r.arm), ['bare', 'current', 'solo', 'unit']);
+  assert.deepEqual(selectRounds(m, { only: 'demo-1', run: '1' }).map((r) => r.arm), ['bare', 'current', 'solo', 'unit', 'pair']);
   assert.deepEqual(selectRounds(m, { only: 'demo-1', arm: 'unit', run: '2' }).map((r) => [r.ticket.id, r.arm, r.run]), [['demo-1', 'unit', 2]]);
   assert.throws(() => selectRounds(m, { only: 'nope' }), /unknown ticket nope/);
-  assert.throws(() => selectRounds(m, { arm: 'x' }), /arm must be one of bare, current, solo, unit/);
+  assert.throws(() => selectRounds(m, { arm: 'x' }), /arm must be one of bare, current, solo, unit, pair/);
   assert.throws(() => selectRounds(m, { run: '3' }), /run must be 1\.\.2/);
-  assert.deepEqual(ARMS, ['bare', 'current', 'solo', 'unit']);
+  assert.deepEqual(ARMS, ['bare', 'current', 'solo', 'unit', 'pair']);
+  assert.deepEqual(selectRounds(m, { only: 'demo-1', arm: 'pair', run: '1' }).map((r) => [r.ticket.id, r.arm, r.run]), [['demo-1', 'pair', 1]]);
 });
 
 test('estimateRound scales the prior by size, then prefers measured runs of the ticket, then other measured runs', () => {
@@ -793,6 +794,98 @@ test('#385: planRound gives unit the current plan, plus the unit definitions fro
   ]);
 });
 
+// ---- #494: the pair arm, the unit agent without its tester ------------------------------------
+
+const UNIT_MD = readFileSync(join(AB, '..', '..', 'agents', 'unit.md'), 'utf8').replace(/\r\n/g, '\n');
+const PAIR_PATCH_TEXT = () => readFileSync(abLib.PAIR_PATCH, 'utf8');
+
+test('#494: pair runs the unit command: the session is the unit agent, as in unit', () => {
+  const opts = { model: 'claude-opus-5-5', effort: 'high', permissionMode: 'auto', budgetUsd: 20 };
+  assert.deepEqual(claudeArgs('pair', opts), claudeArgs('unit', opts));
+  assert.equal(abLib.PAIR_PATCH, join(AB, 'arms', 'pair-unit.patch'));
+  assert.equal(abLib.PAIR_PATCH_FILE, 'scripts/ab/arms/pair-unit.patch');
+});
+
+test('#494: planRound gives pair the unit plan, but overlays agents/unit.md alone, patched, and no tester.md', () => {
+  const m = parseManifest(manifestText([ticket()]));
+  const unit = planRound(m, m.tickets[0], 'unit', 1, WHERE, []);
+  const pair = planRound(m, m.tickets[0], 'pair', 1, WHERE, []);
+  assert.deepEqual(pair.claude.args, unit.claude.args);
+  assert.deepEqual(pair.layout, unit.layout);
+  assert.deepEqual(pair.fetch, unit.fetch);
+  assert.deepEqual(pair.estimate, unit.estimate, 'pair gets the same estimate and cap');
+  assert.equal(pair.resultsDir, join('C:\\O', 'runs', 'demo-1', 'pair-r1'));
+  const live = join(WHERE.workspace, 'claude-config');
+  assert.deepEqual(pair.overlay, [{ file: 'agents/unit.md', from: join(live, 'agents/unit.md'), to: join(unit.layout.config, 'agents/unit.md'), patch: abLib.PAIR_PATCH }]);
+});
+
+test('#494: the pair patch applies to today\'s agents/unit.md and takes out the tester step and its rules, nothing else', () => {
+  const variant = abLib.applyPatch(UNIT_MD, PAIR_PATCH_TEXT());
+  assert.notEqual(variant, UNIT_MD);
+  // The tester step, the "don't edit the tester's tests" rule, the prose-skip of the tester, the test_
+  // worker name and routing a test finding to a tester are gone.
+  for (const gone of ['1. `tester`', "quotes the tester's red summary line", 'its tests are already written and it must not edit them', 'Skip the tester', 'test_issue_claude-config-380', 'to a tester', 'spawns tester']) {
+    assert.ok(UNIT_MD.includes(gone), `today's unit.md has ${gone}`);
+    assert.ok(!variant.includes(gone), `the variant still has ${gone}`);
+  }
+  assert.doesNotMatch(variant, /`tester`/, 'no step names the tester agent');
+  // The implementer writes its own failing test first.
+  assert.match(variant, /writes the failing test first/);
+  // The name, frontmatter and every section heading stay; so do the parts the patch doesn't touch.
+  const front = (t) => /^---\n[\s\S]*?\n---\n/.exec(t)[0].split('\n').filter((l) => !l.startsWith('description:'));
+  assert.deepEqual(front(variant), front(UNIT_MD));
+  assert.match(variant, /^name: unit$/m);
+  const headings = (t) => t.split('\n').filter((l) => l.startsWith('#'));
+  assert.deepEqual(headings(variant), headings(UNIT_MD));
+  const section = (t, h) => t.slice(t.indexOf(h), t.indexOf('\n## ', t.indexOf(h) + 1));
+  for (const h of ['## Stay thin', '## Boundaries', '## Output']) assert.equal(section(variant, h), section(UNIT_MD, h), h);
+});
+
+test('#494: applyPatch keeps CRLF input CRLF, and fails loudly when the input no longer matches', () => {
+  const patch = PAIR_PATCH_TEXT();
+  const crlf = UNIT_MD.replace(/\n/g, '\r\n');
+  assert.equal(abLib.applyPatch(crlf, patch), abLib.applyPatch(UNIT_MD, patch).replace(/\n/g, '\r\n'));
+  // A changed context line, a changed removed line, and a shifted file all refuse to apply.
+  const drifted = UNIT_MD.replace('## Your job', '## The job');
+  assert.throws(() => abLib.applyPatch(drifted, patch), /hunk 2 .*does not apply at line \d+: expected "## Your job", found "## The job"/);
+  const reworded = UNIT_MD.replace('reports `written` / `failed`', 'reports back');
+  assert.throws(() => abLib.applyPatch(reworded, patch), /does not apply at line \d+: expected "1\. `tester`/);
+  assert.throws(() => abLib.applyPatch(`extra\n${UNIT_MD}`, patch), /does not apply at line/);
+  assert.throws(() => abLib.applyPatch(UNIT_MD, 'not a patch\n'), /holds no hunk/);
+  // A tiny patch, exactly: a hunk applies at its stated line only.
+  const tiny = '--- a/x\n+++ b/x\n@@ -2,2 +2,2 @@\n b\n-c\n+C\n';
+  assert.equal(abLib.applyPatch('a\nb\nc\nd\n', tiny), 'a\nb\nC\nd\n');
+  assert.throws(() => abLib.applyPatch('b\nc\na\nd\n', tiny), /hunk 1 \(@@ -2,2 \+2,2 @@\) does not apply at line 2: expected "b", found "c"/);
+  assert.throws(() => abLib.applyPatch('a\nb\n', tiny), /expected "c", found end of file/);
+});
+
+test('#494: pairCanaryMarkers names a variant body line the request must hold and the tester lines it must not', () => {
+  const { present, absent } = abLib.pairCanaryMarkers(UNIT_MD, PAIR_PATCH_TEXT());
+  const variant = abLib.applyPatch(UNIT_MD, PAIR_PATCH_TEXT());
+  assert.ok(variant.includes(present) && !UNIT_MD.includes(present), present);
+  assert.ok(absent.length > 0);
+  for (const line of absent) {
+    assert.match(line, /tester/i);
+    assert.ok(UNIT_MD.includes(line) && !variant.includes(line), line);
+  }
+  assert.ok(absent.some((l) => l.startsWith('1. `tester`')), 'the tester step itself');
+  assert.ok(!absent.some((l) => l.startsWith('description:')), 'body lines only: the frontmatter may never reach the request');
+});
+
+test('#494: spawnedTypes reads the agent type of each Agent call in the transcripts', () => {
+  const call = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name, input }] } });
+  const jsonl = [call('Agent', { subagent_type: 'tester', prompt: 'p' }), call('Agent', { subagent_type: 'implementer', prompt: 'p' }), call('Agent', { subagent_type: 'tester' }), call('Task', { subagent_type: 'reviewer' }), call('Bash', { subagent_type: 'x' }), 'not json'].join('\n');
+  assert.deepEqual(abLib.spawnedTypes(jsonl), ['implementer', 'reviewer', 'tester']);
+  assert.deepEqual(abLib.spawnedTypes(''), []);
+});
+
+test('#494: subagentNotes says a pair run that spawned a tester is not the pair arm', () => {
+  assert.deepEqual(subagentNotes('pair', { spawned: 3, types: ['implementer', 'reviewer', 'tester'] }, 3), ['pair spawned a tester: this run is not the pair arm, whose unit has no tester step']);
+  assert.deepEqual(subagentNotes('pair', { spawned: 2, types: ['implementer', 'reviewer'] }, 2), []);
+  assert.deepEqual(subagentNotes('pair', { spawned: 0, types: [] }, 0), ['none spawned: this pair run measures the unit agent working alone, not a unit spawning workers']);
+  assert.deepEqual(subagentNotes('unit', { spawned: 3, types: ['tester'] }, 3), [], 'a tester is the unit arm\'s own');
+});
+
 test('planRound caps both arms of a ticket the same, from the prior, whatever a measured run spent (#288)', () => {
   const m = parseManifest(manifestText([ticket()]));
   const cap = (p) => p.claude.args[p.claude.args.indexOf('--max-budget-usd') + 1];
@@ -824,13 +917,20 @@ test('run.mjs --dry-run prints each round with its commands and estimate, and to
   assert.match(r.stdout, /--max-budget-usd \d+ --agent unit < /);
   assert.ok(r.stdout.includes(`harness: as current, plus agents/unit.md and agents/tester.md overlaid from ${join(home, 'code', 'claude-config')} (today's definitions, not the ticket's) into `), r.stdout);
   assert.match(r.stdout, /and the session run as the unit agent \(--agent unit\)/);
-  // Four arms, two runs each, each with its own estimate.
-  const total = /total: 8 round\(s\), est\. \$([\d.]+), ~(\d+) turns; bare 2 \$([\d.]+), current 2 \$([\d.]+), solo 2 \$([\d.]+), unit 2 \$([\d.]+)/.exec(r.stdout);
+  // #494: the pair arm, its patched overlay and the same --agent flag.
+  assert.match(r.stdout, /claude-config-220 pair r2/);
+  assert.ok(
+    r.stdout.includes(`harness: as current, plus agents/unit.md from ${join(home, 'code', 'claude-config')} with ${abLib.PAIR_PATCH} applied (today's unit definition minus its tester step: the implementer writes its own failing test first) into `),
+    r.stdout,
+  );
+  assert.match(r.stdout, /no tester\.md overlaid, and the session run as the unit agent \(--agent unit\)/);
+  // Five arms, two runs each, each with its own estimate.
+  const total = /total: 10 round\(s\), est\. \$([\d.]+), ~(\d+) turns; bare 2 \$([\d.]+), current 2 \$([\d.]+), solo 2 \$([\d.]+), unit 2 \$([\d.]+), pair 2 \$([\d.]+)/.exec(r.stdout);
   assert.ok(total, r.stdout);
   const [usd, , ...perArm] = total.slice(1).map(Number);
   assert.equal(Math.round(perArm.reduce((s, x) => s + x, 0) * 100) / 100, usd);
   assert.match(r.stdout, /CLAUDE_CODE_OAUTH_TOKEN is not set: a live round will refuse to start\./);
-  assert.match(r.stdout, /\$env:CLAUDE_CODE_OAUTH_TOKEN = Read-Host; node scripts\/ab\/run\.mjs --only <ticket> --arm <bare\|current\|solo\|unit> --run <n>/);
+  assert.match(r.stdout, /\$env:CLAUDE_CODE_OAUTH_TOKEN = Read-Host; node scripts\/ab\/run\.mjs --only <ticket> --arm <bare\|current\|solo\|unit\|pair> --run <n>/);
   assert.match(r.stdout, /not as a persistent user env var/);
   assert.match(r.stdout, /HOMEDRIVE\+HOMEPATH, APPDATA, LOCALAPPDATA, TEMP, TMP and TMPDIR/);
   assert.match(r.stdout, /the round dir is removed after capture \(--keep retains it\)/);
@@ -847,7 +947,7 @@ test('run.mjs --dry-run prints each round with its commands and estimate, and to
 test('run.mjs refuses a live run that is not narrowed to exactly one round', () => {
   const r = spawnHarness(join(AB, 'run.mjs'), ['--only', 'claude-config-220']);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /a live run takes exactly one round: --only <ticket> --arm <bare\|current\|solo\|unit> --run <n>/);
+  assert.match(r.stderr, /a live run takes exactly one round: --only <ticket> --arm <bare\|current\|solo\|unit\|pair> --run <n>/);
 });
 
 test('run.mjs and canary.mjs refuse to start without CLAUDE_CODE_OAUTH_TOKEN, and never fall back to copying the login', () => {
@@ -857,7 +957,7 @@ test('run.mjs and canary.mjs refuse to start without CLAUDE_CODE_OAUTH_TOKEN, an
   const env = { CLAUDE_CODE_OAUTH_TOKEN: '', TEMP: join(home, 't'), TMP: join(home, 't'), TMPDIR: join(home, 't') };
   const run = spawnHarness(join(AB, 'run.mjs'), ['--only', 'claude-config-220', '--arm', 'bare', '--run', '1', '--out', join(home, 'out')], { home, env });
   const canary = spawnHarness(join(AB, 'canary.mjs'), ['--arm', 'bare', '--out', join(home, 'out')], { home, env });
-  for (const [name, r, cmd] of [['run', run, 'run\\.mjs --only <ticket> --arm <bare\\|current\\|solo\\|unit>'], ['canary', canary, 'canary\\.mjs --arm <bare\\|current\\|solo\\|unit>']]) {
+  for (const [name, r, cmd] of [['run', run, 'run\\.mjs --only <ticket> --arm <bare\\|current\\|solo\\|unit\\|pair>'], ['canary', canary, 'canary\\.mjs --arm <bare\\|current\\|solo\\|unit\\|pair>']]) {
     assert.notEqual(r.status, 0, name);
     assert.match(r.stderr, /needs CLAUDE_CODE_OAUTH_TOKEN\. Create one once with `claude setup-token`/, name);
     assert.match(r.stderr, new RegExp(`\\$env:CLAUDE_CODE_OAUTH_TOKEN = Read-Host; node scripts/ab/${cmd}`), name);
@@ -1099,6 +1199,23 @@ test('canaryVerdict (#385): unit passes as current does, and only when the unit 
   assert.equal(v('unit', loaded(offered, { memoryFiles: ['C:\\m\\MEMORY.md'] })), 'FAIL');
   assert.equal(v('unit', loaded(offered), { loggedIn: false }), 'FAIL');
   assert.equal(v('unit', loaded(offered, { requests: 0 })), 'INCONCLUSIVE');
+});
+
+test('canaryVerdict (#494): pair passes as unit does, and only when the variant loaded: its own line present, every tester line absent', () => {
+  const markers = { project: true, root: true, realMemory: false, unit: true, pairStep: true, testerStep1: false, testerStep2: false };
+  const loaded = (over = {}) => ({ requests: 1, claudeMdFiles: ['C:\\r\\code\\CLAUDE.md'], memoryFiles: [], tools: ['Agent', 'Bash', 'Read'], markers, ...over });
+  const v = (a, opts = {}) => canaryVerdict('pair', { plant: false, loggedIn: true, ...opts }, a);
+  assert.equal(v(loaded()), 'PASS');
+  assert.equal(v(loaded({ markers: { ...markers, testerStep2: true } })), 'FAIL', 'a tester line reached the request: the unpatched unit.md loaded');
+  assert.equal(v(loaded({ markers: { ...markers, pairStep: false } })), 'FAIL', 'the variant\'s own line is missing');
+  assert.equal(v(loaded({ markers: { ...markers, unit: false } })), 'FAIL', 'the session did not run as the unit agent');
+  const { testerStep1, testerStep2, ...noAbsence } = markers;
+  assert.equal(v(loaded({ markers: noAbsence })), 'FAIL', 'an absence check with nothing to check proves nothing');
+  assert.equal(v(loaded({ tools: ['Bash'] })), 'FAIL');
+  assert.equal(v(loaded(), { loggedIn: false }), 'FAIL');
+  assert.equal(v(loaded({ requests: 0 })), 'INCONCLUSIVE');
+  // unit's verdict ignores the pair markers.
+  assert.equal(canaryVerdict('unit', { plant: false, loggedIn: true }, loaded({ markers: { project: true, root: true, unit: true } })), 'PASS');
 });
 
 test('agentMarker (#385) is the first line of an agent definition body, below its frontmatter', () => {

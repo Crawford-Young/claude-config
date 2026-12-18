@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // canary.mjs: zero-cost proof of what an arm's session loads (#271).
 //
-//   node scripts/ab/canary.mjs --arm <bare|current|solo> [--ticket <id>] [--plant-memory] [--out <dir>] [--keep]
+//   node scripts/ab/canary.mjs --arm <bare|current|solo|unit|pair> [--ticket <id>] [--plant-memory] [--out <dir>] [--keep]
 //
 // Builds a real round for the ticket (round.mjs: same checkout, home, config, harness and barrier as
 // a live run), then runs the round's own claude command for one turn with the API pointed at a local
@@ -27,6 +27,9 @@
 //                    when the offer has a deferred-tool loader (ToolSearch), only beside a passing
 //                    current canary under the same --out, from the same claude version, that read Agent
 //                    in its list (each run writes <out>/canary-<arm>/summary.json: verdict, tools, version)
+//   unit             PASS as current, with the unit definition's first body line in the request (#385)
+//   pair             PASS as unit, with the first line the pair patch adds present and every tester line
+//                    it removes absent, so the variant loaded, not today's unit.md (#494)
 // and in every case only when `claude auth status` in the round reports loggedIn.
 //   --plant-memory   PASS when the planted memory did (bare: when it did not)
 // Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE (no request reached the stub). <out>/canary-<arm>/requests.jsonl
@@ -41,7 +44,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { die, isMain, log, parseArgs, workspaceRoot } from '../lib.mjs';
-import { ARMS, CANARY_COMMAND, DEFAULT_OUT, SOLO_DENIED_TOOLS, claudeCommand, loadManifest, planRound, projectKey, readResult, tokenHelp, usesHarness } from './ab-lib.mjs';
+import { ARMS, CANARY_COMMAND, DEFAULT_OUT, SOLO_DENIED_TOOLS, claudeCommand, loadManifest, pairCanaryMarkers, planRound, projectKey, readResult, tokenHelp, usesHarness } from './ab-lib.mjs';
 import { prepareRound, realClaudePaths, releaseRound, runClaude } from './round.mjs';
 
 const AB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -118,8 +121,15 @@ export function canaryVerdict(arm, { plant, loggedIn, version = null, current = 
   if (plant) ok = usesHarness(arm) ? m.planted : !m.planted && a.memoryFiles.length === 0;
   else if (arm === 'bare') ok = a.claudeMdFiles.length === 0 && noMemory && !m.project && !m.root;
   else if (arm === 'solo') ok = m.root && noMemory && SOLO_DENIED_TOOLS.every((t) => !a.tools.includes(t)) && !deferralGap(a, { version, current });
-  else ok = m.root && noMemory && a.tools.includes('Agent') && (arm !== 'unit' || m.unit);
+  else ok = m.root && noMemory && a.tools.includes('Agent') && (!['unit', 'pair'].includes(arm) || m.unit) && (arm !== 'pair' || pairLoaded(m));
   return ok && loggedIn ? 'PASS' : 'FAIL';
+}
+
+/** #494: the pair variant reached the request: its own line did, and at least one tester line was
+ *  checked and none of them did. */
+function pairLoaded(m) {
+  const tester = Object.entries(m).filter(([k]) => k.startsWith('testerStep'));
+  return Boolean(m.pairStep) && tester.length > 0 && tester.every(([, hit]) => !hit);
 }
 
 const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -216,7 +226,14 @@ async function probe(plan, { arm, plant, out, base, workspace }) {
   const root = usesHarness(arm) ? join(l.code, 'CLAUDE.md') : join(workspace, 'CLAUDE.md');
   if (existsSync(root)) markers.root = readFileSync(root, 'utf8').split(/\r?\n/).find((x) => x.trim());
   // unit: the session runs as the unit agent, so its definition body must reach the request.
-  if (arm === 'unit') markers.unit = agentMarker(readFileSync(join(l.config, 'agents', 'unit.md'), 'utf8'));
+  if (arm === 'unit' || arm === 'pair') markers.unit = agentMarker(readFileSync(join(l.config, 'agents', 'unit.md'), 'utf8'));
+  // pair: the patched unit.md, so the line the patch adds must reach the request and no tester line may.
+  if (arm === 'pair') {
+    const o = plan.overlay[0];
+    const { present, absent } = pairCanaryMarkers(readFileSync(o.from, 'utf8'), readFileSync(o.patch, 'utf8'));
+    markers.pairStep = present;
+    absent.forEach((line, i) => (markers[`testerStep${i + 1}`] = line));
+  }
   const realMemory = realMemoryLine(workspace);
   if (realMemory) markers.realMemory = realMemory;
   if (plant) {

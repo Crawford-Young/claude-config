@@ -2,8 +2,8 @@
 // run.mjs: the #271 A/B runner, bare Claude Code vs the harness at the ticket's parent, with and without
 // subagents (#374) and as the unit agent (#385), on replayed claude-config tickets.
 //
-//   node scripts/ab/run.mjs --dry-run [--only <ticket>] [--arm bare|current|solo|unit] [--run <n>] [--out <dir>] [--manifest <file>]
-//   node scripts/ab/run.mjs --only <ticket> --arm <bare|current|solo|unit> --run <n> [--keep] [--out <dir>] [--manifest <file>] [--timeout-min 120]
+//   node scripts/ab/run.mjs --dry-run [--only <ticket>] [--arm bare|current|solo|unit|pair] [--run <n>] [--out <dir>] [--manifest <file>]
+//   node scripts/ab/run.mjs --only <ticket> --arm <bare|current|solo|unit|pair> --run <n> [--keep] [--out <dir>] [--manifest <file>] [--timeout-min 120]
 //
 // Auth: a live run refuses to start without CLAUDE_CODE_OAUTH_TOKEN, and never copies your login.
 // Create a token once with `claude setup-token`, then run each cleared round from your own PowerShell
@@ -16,7 +16,9 @@
 // LOCALAPPDATA, TEMP, TMP, TMPDIR), Claude config, gh and git of its own, and for every arm but bare
 // the harness checked out at the ticket's harness commit. The issue body goes to `claude -p` on
 // stdin; bare adds --safe-mode, solo denies the Agent and Workflow tools, unit overlays today's
-// agents/unit.md and agents/tester.md and runs the session as the unit agent, nothing else differs. Then
+// agents/unit.md and agents/tester.md and runs the session as the unit agent, pair (#494) runs it as unit
+// does on today's agents/unit.md with arms/pair-unit.patch applied (no tester step, no tester.md), nothing
+// else differs. Then
 // the session's diff (committed, staged, unstaged, untracked, against the tree it started from), the
 // repo's own gates, claude's cost, turns and wall time, the round's transcripts with the subagents they
 // show (count, models, share of tokens and $), and a scan of transcripts, the diff's added lines and
@@ -32,7 +34,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { die, git, isMain, log, parseArgs, readIfExists, workspaceRoot } from '../lib.mjs';
-import { ARMS, DEFAULT_OUT, RUN_COMMAND, addedLines, claudeCommand, gateVerdict, loadManifest, parseClaudeJson, planRound, readResult, scanContamination, scanRoots, selectRounds, subagentMetrics, subagentNotes, tokenHelp, tokenHow, transcriptParts, usesHarness } from './ab-lib.mjs';
+import { ARMS, DEFAULT_OUT, RUN_COMMAND, addedLines, claudeCommand, gateVerdict, loadManifest, parseClaudeJson, planRound, readResult, scanContamination, scanRoots, selectRounds, spawnedTypes, subagentMetrics, subagentNotes, tokenHelp, tokenHow, transcriptParts, usesHarness } from './ab-lib.mjs';
 import { TOKEN_PLACEHOLDER, must, prepareRound, realClaudePaths, redactSecret, redactText, releaseRound, runClaude, transcriptText, treeExplains, treeHasLine } from './round.mjs';
 
 const AB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -67,6 +69,7 @@ function printPlan(p, cmd) {
   if (usesHarness(p.arm)) log(`  harness: claude-config at ${p.ticket.harness} -> ${l.harness}; skills, agents and hooks from it, its workspace/ as the ancestor CLAUDE.md chain`);
   else log('  harness: none (--safe-mode, no CLAUDE.md above the checkout, no hooks in settings)');
   if (p.arm === 'solo') log('  harness: as current, with the Agent and Workflow tools removed (--disallowedTools): no subagents');
+  if (p.arm === 'pair') log(`  harness: as current, plus agents/unit.md from ${p.harnessSource} with ${p.overlay[0].patch} applied (today's unit definition minus its tester step: the implementer writes its own failing test first) into ${join(l.config, 'agents')}; no tester.md overlaid, and the session run as the unit agent (--agent unit)`);
   if (p.arm === 'unit') log(`  harness: as current, plus ${p.overlay.map((o) => o.file).join(' and ')} overlaid from ${p.harnessSource} (today's definitions, not the ticket's) into ${join(l.config, 'agents')}, and the session run as the unit agent (--agent unit)`);
   log('  barrier: no remote, no gh login, no git credential helper or network transport (file stays, for the repo\'s tests); deny rules on the real workspace and config');
   log(`  $ ${show([...cmd, ...p.claude.args])} < ${join(p.resultsDir, 'prompt.md')}    (in the checkout)`);
@@ -259,7 +262,8 @@ function capture(p, { env, workspace, c, baseline }) {
     byLine: ['edit content'],
   });
   // #374: the subagents the round's own transcripts show, beside the count claude reports.
-  const metrics = subagentMetrics(jsonl, claude.modelUsage);
+  // #494: the agent types it spawned, so a pair run that spawned a tester is named.
+  const metrics = { ...subagentMetrics(jsonl, claude.modelUsage), types: spawnedTypes(jsonl) };
   const subagents = { ...metrics, reportedSpawned: claude.subagentsSpawned, notes: subagentNotes(p.arm, metrics, claude.subagentsSpawned) };
   return { claude, diffStat, gates: gates.map(({ output, ...g }) => g), contamination: scan.flagged, contaminationExplained: scan.explained, subagents };
 }
