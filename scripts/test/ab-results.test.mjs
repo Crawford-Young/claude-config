@@ -230,7 +230,7 @@ test('userSample picks 10 runs balanced across arms, repeats under a salt, and k
 test('grade.mjs writes every packet for two separate graders and a blind user sample, each in its own dir with its own ids', () => {
   const { out, manifest, grade } = gradedOut('ab-grade-');
   // 16 run dirs: one crashed (no result), one excluded, one held -> 13 packets per grader.
-  assert.match(grade.stdout, /13 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0/);
+  assert.match(grade.stdout, /13 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
   assert.match(grade.stdout, /second grader: 13 packet\(s\) in .*packets-second; user sample: 10 packet\(s\) in .*packets-user/);
   const key = JSON.parse(readFileSync(join(out, 'blind-key.json'), 'utf8'));
   const runKey = (r) => `${r.ticket}/${r.arm}/${r.run}`;
@@ -404,6 +404,30 @@ test('#385: defaultPairs is current:bare, then current:solo with solo, unit:solo
   assert.deepEqual(defaultPairs(['bare', 'current', 'solo']), [['current', 'bare'], ['current', 'solo']]);
   assert.deepEqual(defaultPairs(['bare', 'current', 'unit']), [['current', 'bare'], ['unit', 'current']]);
   assert.deepEqual(defaultPairs(['bare', 'current', 'solo', 'unit']), [['current', 'bare'], ['current', 'solo'], ['unit', 'solo'], ['unit', 'current']]);
+});
+
+test('#494: with unit and pair the default pairs add pair:unit, over all tickets and again over the spawn-expected ones', () => {
+  const { defaultPairs } = resultsLib;
+  assert.deepEqual(defaultPairs(['bare', 'current', 'pair', 'solo', 'unit']), [['current', 'bare'], ['current', 'solo'], ['unit', 'solo'], ['unit', 'current'], ['pair', 'unit']]);
+  assert.deepEqual(defaultPairs(['bare', 'current', 'pair']), [['current', 'bare']], 'pair is read against unit only');
+  const out = tempDir('ab-pair-pairs-');
+  buildOut(out);
+  // The unit and pair runs are the solo run dirs under their names, so their values tie.
+  for (const arm of ['unit', 'pair']) {
+    for (const t of ['t-1', 't-2', 't-3']) {
+      const to = join(out, 'runs', t, `${arm}-r1`);
+      cpSync(join(out, 'runs', t, 'solo-r1'), to, { recursive: true });
+      const file = join(to, 'result.json');
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), arm }));
+    }
+  }
+  const { json, md } = results(out);
+  assert.deepEqual(json.arms, ['bare', 'current', 'pair', 'solo', 'unit']);
+  const pairUnit = json.pairs.filter((p) => p.a === 'pair' && p.b === 'unit');
+  assert.deepEqual(pairUnit.map((p) => [p.scope, p.tickets]), [['all', ['t-1', 't-2', 't-3']], ['spawn-expected', ['t-1', 't-3']]]);
+  assert.deepEqual(pairUnit[0].metrics.costUsd.perTicket.map((t) => [t.ticket, t.d, t.outcome]), [['t-1', 0, 'tied'], ['t-2', 0, 'tied'], ['t-3', 0, 'tied']]);
+  assert.match(md, /^## pair − unit$/m);
+  assert.match(md, /^## pair − unit, spawn-expected tickets only \(t-1, t-3\)$/m);
 });
 
 test('#385: with a unit arm the default pairs add unit:solo and unit:current, each over all tickets and again over the spawn-expected ones', () => {

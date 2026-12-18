@@ -5,12 +5,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** bare: no harness (--safe-mode). current: the harness at the ticket's parent. solo (#374): current
  *  with subagent spawning off, so a harness result splits into the rules, hooks and skills versus the
  *  director and its agents. unit (#385): current with the main session run as the unit agent, whose
- *  definitions are overlaid from the live harness (today's, not the ticket's). */
-export const ARMS = ['bare', 'current', 'solo', 'unit'];
+ *  definitions are overlaid from the live harness (today's, not the ticket's). pair (#494): unit without
+ *  its tester, the implementer writing its own failing test first, so unit against pair prices the split. */
+export const ARMS = ['bare', 'current', 'solo', 'unit', 'pair'];
+/** Whether the arm's session runs as the unit agent. */
+const runsAsUnit = (arm) => arm === 'unit' || arm === 'pair';
 /** Whether an arm runs the harness checkout: its CLAUDE.md chain, skills, agents, rules and hooks. */
 export const usesHarness = (arm) => arm !== 'bare';
 /** The tools solo denies: Agent spawns a subagent, Workflow a script that spawns them. */
@@ -19,6 +23,12 @@ export const SOLO_DENIED_TOOLS = ['Agent', 'Workflow'];
  *  the unit agent and the tester it spawns. */
 export const UNIT_AGENT = 'unit';
 export const UNIT_AGENT_FILES = ['agents/unit.md', 'agents/tester.md'];
+/** The patch the pair arm applies to today's agents/unit.md at round time (#494): the tester step and its
+ *  rules out, the implementer writing its own failing test first. A patch, not a second unit.md, so the
+ *  variant can't drift from the unit it is measured against: when unit.md changes under it, the patch
+ *  stops applying and the round fails before claude starts. PAIR_PATCH_FILE is its repo path, for result.json. */
+export const PAIR_PATCH_FILE = 'scripts/ab/arms/pair-unit.patch';
+export const PAIR_PATCH = join(dirname(fileURLToPath(import.meta.url)), 'arms', 'pair-unit.patch');
 /** Where runs, packets and canary captures go, beside qa.mjs's logs. */
 export const DEFAULT_OUT = join(homedir(), '.claude', 'ab-271');
 /** The harness repo under the workspace. */
@@ -254,12 +264,12 @@ export function pruneClaudeJson(j) {
  *  (`claude --help`, 2.1.322: "--disallowedTools <tools...> Comma or space-separated list of tool names
  *  to deny"), which the canary proves takes them out of the model's tool list; unit adds --agent
  *  UNIT_AGENT (`claude --help`, 2.1.323: "--agent <agent> Agent for the current session. Overrides the
- *  'agent' setting."). Nothing else differs. */
+ *  'agent' setting."), and so does pair (#494). Nothing else differs. */
 export function claudeArgs(arm, { model, effort, permissionMode, budgetUsd }) {
   if (!ARMS.includes(arm)) throw new Error(`arm must be one of ${ARMS.join(', ')}, got ${JSON.stringify(arm)}`);
   const args = ['-p', '--model', model, '--output-format', 'json', '--effort', effort, '--permission-mode', permissionMode, '--permission-prompts', 'none', '--max-budget-usd', String(budgetUsd)];
   if (arm === 'bare') return ['--safe-mode', ...args];
-  if (arm === 'unit') return [...args, '--agent', UNIT_AGENT];
+  if (runsAsUnit(arm)) return [...args, '--agent', UNIT_AGENT];
   return arm === 'solo' ? [...args, '--disallowedTools', SOLO_DENIED_TOOLS.join(',')] : args;
 }
 
@@ -408,15 +418,37 @@ export function subagentMetrics(jsonl, modelUsage) {
   };
 }
 
+/** The agent types a session's Agent (or older Task) calls named, from its transcripts, sorted. */
+export function spawnedTypes(jsonl) {
+  const types = new Set();
+  const walk = (o) => {
+    if (Array.isArray(o)) o.forEach(walk);
+    else if (o && typeof o === 'object') {
+      if (o.type === 'tool_use' && (o.name === 'Agent' || o.name === 'Task') && typeof o.input?.subagent_type === 'string') types.add(o.input.subagent_type);
+      else Object.values(o).forEach(walk);
+    }
+  };
+  for (const line of jsonl.split(/\r?\n/)) {
+    try {
+      walk(JSON.parse(line));
+    } catch {
+      // not a transcript line
+    }
+  }
+  return [...types].sort();
+}
+
 /** What a run's subagent count says beside its arm: a current run that spawned none measures what solo
- *  does; a solo run that spawned any wasn't solo; a unit run that spawned none measured the unit agent
- *  alone; a count claude reports (`reported`, null when it
+ *  does; a solo run that spawned any wasn't solo; a unit or pair run that spawned none measured the unit
+ *  agent alone; a pair run that spawned a tester (`types`, from spawnedTypes) wasn't the pair arm (#494);
+ *  a count claude reports (`reported`, null when it
  *  didn't) that the transcripts don't match means one of them missed some. → [note]. */
-export function subagentNotes(arm, { spawned }, reported) {
+export function subagentNotes(arm, { spawned, types = [] }, reported) {
   const notes = [];
   if (arm === 'current' && spawned === 0) notes.push('none spawned: this current run measures the same thing as the solo arm');
   if (arm === 'solo' && spawned > 0) notes.push(`solo spawned ${spawned} subagent(s): spawning was not off`);
-  if (arm === 'unit' && spawned === 0) notes.push('none spawned: this unit run measures the unit agent working alone, not a unit spawning workers');
+  if (runsAsUnit(arm) && spawned === 0) notes.push(`none spawned: this ${arm} run measures the unit agent working alone, not a unit spawning workers`);
+  if (arm === 'pair' && types.includes('tester')) notes.push('pair spawned a tester: this run is not the pair arm, whose unit has no tester step');
   if (reported !== null && reported !== spawned) notes.push(`claude reports ${reported} spawned, the transcripts show ${spawned}`);
   return notes;
 }
@@ -615,6 +647,62 @@ export function addedLines(diff) {
   return out.join('\n');
 }
 
+/** `text` with a unified diff (`patch`, one file) applied strictly: each hunk at its stated line, every
+ *  context and removed line matching exactly, no fuzz and no offset, so a drifted input fails instead of
+ *  patching the wrong place. CRLF input gives CRLF output. Throws naming the hunk, the line and both texts. */
+export function applyPatch(text, patch) {
+  const crlf = text.includes('\r\n');
+  const src = text.replace(/\r\n/g, '\n').split('\n');
+  // The '' after a final newline is no line of the file.
+  const end = src.at(-1) === '' ? src.length - 1 : src.length;
+  const hunks = [];
+  for (const l of patch.replace(/\r\n/g, '\n').split('\n')) {
+    const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
+    if (h) hunks.push({ header: h[0], start: Number(h[1]), old: Number(h[2] ?? 1), new: Number(h[3] ?? 1), lines: [] });
+    else if (hunks.length && /^[ +-]/.test(l)) hunks.at(-1).lines.push(l);
+  }
+  if (!hunks.length) throw new Error('the patch holds no hunk');
+  for (const [i, h] of hunks.entries()) {
+    const count = (kinds) => h.lines.filter((l) => kinds.includes(l[0])).length;
+    if (count(' -') !== h.old || count(' +') !== h.new) throw new Error(`hunk ${i + 1} (${h.header}) is malformed: its line counts don't match its header`);
+  }
+  const out = [];
+  let at = 0;
+  hunks.forEach(({ header, start, lines }, i) => {
+    const first = Math.max(start - 1, 0);
+    if (first < at) throw new Error(`hunk ${i + 1} (${header}) overlaps the hunk before it`);
+    out.push(...src.slice(at, first));
+    let n = first;
+    for (const l of lines) {
+      if (l[0] === '+') {
+        out.push(l.slice(1));
+        continue;
+      }
+      const want = l.slice(1);
+      if (n >= end) throw new Error(`hunk ${i + 1} (${header}) does not apply at line ${n + 1}: expected ${JSON.stringify(want)}, found end of file`);
+      if (src[n] !== want) throw new Error(`hunk ${i + 1} (${header}) does not apply at line ${n + 1}: expected ${JSON.stringify(want)}, found ${JSON.stringify(src[n])}`);
+      if (l[0] === ' ') out.push(want);
+      n++;
+    }
+    at = n;
+  });
+  out.push(...src.slice(at));
+  return out.join(crlf ? '\r\n' : '\n');
+}
+
+/** What the canary reads to prove the pair arm loaded its variant (#494): `present`, the first body line
+ *  the patch adds, which only the variant holds; `absent`, every body line it removes that names the
+ *  tester, which only today's unit.md holds. Body lines only: the frontmatter may never reach a request. */
+export function pairCanaryMarkers(original, patch) {
+  const body = (t) => t.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n/, '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const before = body(original);
+  const after = body(applyPatch(original, patch));
+  const present = after.find((l) => !before.includes(l));
+  const absent = before.filter((l) => !after.includes(l) && /tester/i.test(l));
+  if (!present || !absent.length) throw new Error('the pair patch neither adds a body line nor removes a tester line: the canary has nothing to read');
+  return { present, absent };
+}
+
 /** The (ticket, arm, run) rounds matching --only / --arm / --run, in ticket, run, arm order. */
 export function selectRounds(manifest, { only, arm, run } = {}) {
   const tickets = only ? manifest.tickets.filter((t) => t.id === only) : manifest.tickets;
@@ -677,8 +765,10 @@ export function planRound(manifest, ticket, arm, run, { tmp, workspace, out, rou
   // runs would hold the second arm to the first arm's spend (#288).
   const budgetUsd = Math.ceil(2 * estimateRound(ticket, manifest, []).usd);
   const harnessSource = join(workspace, HARNESS_PATH);
-  // unit overlays today's definitions from the live harness: the ticket's parent may predate them.
-  const overlay = arm === 'unit' ? UNIT_AGENT_FILES.map((file) => ({ file, from: join(harnessSource, file), to: join(layout.config, file) })) : [];
+  // unit overlays today's definitions from the live harness: the ticket's parent may predate them. pair
+  // overlays today's unit.md alone, with the pair patch applied at round time, and no tester (#494).
+  const over = (file) => ({ file, from: join(harnessSource, file), to: join(layout.config, file) });
+  const overlay = arm === 'unit' ? UNIT_AGENT_FILES.map(over) : arm === 'pair' ? [{ ...over('agents/unit.md'), patch: PAIR_PATCH }] : [];
   return {
     ticket,
     arm,

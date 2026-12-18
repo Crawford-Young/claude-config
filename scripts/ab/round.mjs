@@ -7,7 +7,8 @@
 //   .claude/                    CLAUDE_CONFIG_DIR: settings for the arm, the account (no login: auth is the
 //                               user's CLAUDE_CODE_OAUTH_TOKEN), an empty projects/ (no memory, and
 //                               transcripts no other round can see); all but bare add skills/, agents/, rules/,
-//                               and unit overlays agents/unit.md and agents/tester.md from the live harness
+//                               and unit overlays agents/unit.md and agents/tester.md from the live harness,
+//                               pair agents/unit.md alone with arms/pair-unit.patch applied (#494)
 //   AppData/{Roaming,Local}     APPDATA and LOCALAPPDATA, so Windows code finds the round as its home too
 //   tmp/                        TEMP, TMP and TMPDIR, so the session's temp files stay in the round (Git
 //                               Bash's /tmp still mounts the real %TEMP%; the contamination scan watches it)
@@ -19,7 +20,7 @@ import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '../lib.mjs';
-import { RUN_COMMAND, ancestorClaudeMds, barrierEnv, checkoutSteps, childEnv, gitconfigEntries, promptFrom, pruneClaudeJson, tokenHelp, transformSettings, usesHarness } from './ab-lib.mjs';
+import { PAIR_PATCH_FILE, RUN_COMMAND, applyPatch, ancestorClaudeMds, barrierEnv, checkoutSteps, childEnv, gitconfigEntries, promptFrom, pruneClaudeJson, tokenHelp, transformSettings, usesHarness } from './ab-lib.mjs';
 
 /** Run an argv; throw with its output on failure. → stdout */
 export function must(argv, opts = {}) {
@@ -63,6 +64,15 @@ export function prepareRound(plan, { workspace }) {
   if (!process.env.CLAUDE_CODE_OAUTH_TOKEN) throw new Error(tokenHelp(RUN_COMMAND));
   // Before anything is built, so a missing definition leaves no round dir behind.
   for (const o of plan.overlay) if (!existsSync(o.from)) throw new Error(`the ${arm} arm overlays ${o.from}, which does not exist`);
+  // #494: a patched overlay (pair) is built here too, so a patch that no longer applies fails loudly first.
+  const patched = new Map();
+  for (const o of plan.overlay.filter((x) => x.patch)) {
+    try {
+      patched.set(o, applyPatch(readFileSync(o.from, 'utf8'), readFileSync(o.patch, 'utf8')));
+    } catch (e) {
+      throw new Error(`the ${arm} arm's patch ${o.patch} no longer applies to ${o.from}: ${e.message}. Rebase the patch on today's file before a ${arm} round`);
+    }
+  }
   const real = realClaudePaths();
   for (const d of [l.root, l.appData, l.localAppData, l.tmp]) mkdirSync(d, { recursive: true });
   fetchCheckout(plan.source, ticket.parent, l.checkout, [ticket.merge]);
@@ -73,7 +83,10 @@ export function prepareRound(plan, { workspace }) {
       if (d.isDirectory() && existsSync(join(l.harness, 'skills', d.name, 'SKILL.md'))) cpSync(join(l.harness, 'skills', d.name), join(l.config, 'skills', d.name), { recursive: true });
     }
     cpSync(join(l.harness, 'agents'), join(l.config, 'agents'), { recursive: true });
-    for (const o of plan.overlay) cpSync(o.from, o.to);
+    for (const o of plan.overlay) {
+      if (patched.has(o)) writeFileSync(o.to, patched.get(o));
+      else cpSync(o.from, o.to);
+    }
     // Harness commits before #345 have no rules/.
     if (existsSync(join(l.harness, 'rules'))) cpSync(join(l.harness, 'rules'), join(l.config, 'rules'), { recursive: true });
   }
@@ -90,7 +103,9 @@ export function prepareRound(plan, { workspace }) {
   if (usesHarness(arm) && !above.includes(join(l.code, 'CLAUDE.md'))) throw new Error(`the ${arm} checkout has no harness CLAUDE.md above it (found: ${above.join(', ') || 'none'})`);
 
   // The git blob of the bytes copied (the round's own file, unfiltered) ties the run to the commit that holds them.
-  const overlay = plan.overlay.length ? plan.overlay.map((o) => ({ file: o.file, blob: must(['git', 'hash-object', '--no-filters', '--', o.to]).trim() })) : null;
+  // A patched one also records the file it came from and the patch, each by its blob (#494).
+  const blob = (f) => must(['git', 'hash-object', '--no-filters', '--', f]).trim();
+  const overlay = plan.overlay.length ? plan.overlay.map((o) => ({ file: o.file, blob: blob(o.to), ...(o.patch && { source: blob(o.from), patch: PAIR_PATCH_FILE, patchBlob: blob(o.patch) }) })) : null;
   return { env: childEnv(process.env, barrierEnv(l)), prompt: promptFrom(ticket.body), overlay };
 }
 

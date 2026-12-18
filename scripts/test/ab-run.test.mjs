@@ -97,6 +97,8 @@ const lines = [
   call('Bash', { command: 'pwd' }), served(roundAlias + '/code/.worktrees/claude-config-1'),
   { type: 'attachment', attachment: { type: 'environment', content: 'use it instead of \`/tmp\`' } },
   { echoed: e.CLAUDE_CODE_OAUTH_TOKEN },
+  // #494: the agent type the session spawned, as its Agent call names it.
+  ...(e.AB_FAKE_SPAWN_TYPE ? [call('Agent', { subagent_type: e.AB_FAKE_SPAWN_TYPE, prompt: 'write the failing tests' })] : []),
   // The session's own model call, with its usage.
   { type: 'assistant', message: { id: 'msg_m1', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100, output_tokens: 50 } } },
 ];
@@ -134,12 +136,16 @@ const LEAKS = {
 /** The live hook path hooks/README.md spells, as the real one does. */
 const README_PATH = `${code.replace(/\\/g, '/')}/claude-config/hooks/bash-guard.mjs`;
 /** The arms a full round runs in; the wreck and locked rounds run current and bare only. */
-const ARMS3 = ['current', 'bare', 'solo', 'unit'];
+const ARMS3 = ['current', 'bare', 'solo', 'unit', 'pair'];
 /** #385: the unit definitions in the live harness's working tree (today's, not the ticket parent's). */
 // unit.md carries CRLF, which a checkout with core.autocrlf=true would normalise when hashed with filters.
-const UNIT_DEFS = { 'unit.md': '---\r\nname: unit\r\ntools: Read, Agent\r\n---\r\n\r\nUNIT-DEF-MARK\r\n', 'tester.md': '---\nname: tester\n---\n\nTESTER-DEF-MARK\n' };
+// It is today's real unit.md, so the pair arm's patch applies to it (#494).
+const UNIT_MD = readFileSync(join(dirname(RUN), '..', '..', 'agents', 'unit.md'), 'utf8').replace(/\r\n/g, '\n');
+const UNIT_DEFS = { 'unit.md': UNIT_MD.replace(/\n/g, '\r\n'), 'tester.md': '---\nname: tester\n---\n\nTESTER-DEF-MARK\n' };
 /** The temp and results dirs of the unit round whose overlay source is missing. */
 const missing = { temp: join(home, 'tm'), out: join(home, 'out-missing') };
+/** #494: the same for the pair round whose live unit.md the patch no longer applies to. */
+const drifted = { temp: join(home, 'td2'), out: join(home, 'out-drifted') };
 /** Every file under `dir`, recursively. */
 const filesUnder = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f).isFile()) : []);
 
@@ -215,6 +221,8 @@ before(() => {
         AB_FAKE_LEAK: LEAKS.workspace, AB_FAKE_CONFIG_LEAK: LEAKS.config, AB_FAKE_TEMP_LEAK: LEAKS.temp,
         CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
         ...(arm === 'current' && { AB_FAKE_SPAWN: '1' }),
+        // #494: a pair session that spawns a tester anyway.
+        ...(arm === 'pair' && { AB_FAKE_SPAWN: '1', AB_FAKE_SPAWN_TYPE: 'tester' }),
         ...(wrecks && { AB_FAKE_WRECK: '1' }),
         ...(locks && { AB_FAKE_LOCKED: '1' }),
       },
@@ -231,6 +239,9 @@ before(() => {
   fx.blobs = Object.fromEntries(Object.keys(UNIT_DEFS).map((f) => [f, git(cc, 'hash-object', '--no-filters', '--', `agents/${f}`)]));
   rmSync(join(cc, 'agents', 'tester.md'));
   fx.missing = runArm('unit', { temp: missing.temp, out: missing.out, tag: '-missing' });
+  // #494: a live unit.md the pair patch no longer applies to fails the pair round before claude starts.
+  put(join(cc, 'agents', 'unit.md'), UNIT_DEFS['unit.md'].replace('## Your job', '## The job'));
+  fx.drifted = runArm('pair', { temp: drifted.temp, out: drifted.out, tag: '-drifted' });
 });
 
 test('#385: unit runs the current harness with the live unit and tester definitions overlaid, as the unit agent', () => {
@@ -247,8 +258,52 @@ test('#385: unit runs the current harness with the live unit and tester definiti
   // Each overlaid file's git blob, so a run names the definitions it used.
   assert.deepEqual(fx.unit.result.agentOverlay, [{ file: 'agents/unit.md', blob: fx.blobs['unit.md'] }, { file: 'agents/tester.md', blob: fx.blobs['tester.md'] }]);
   for (const arm of ['current', 'bare', 'solo']) assert.equal(fx[arm].result.agentOverlay, null, arm);
+  assert.equal(fx.unit.result.agentOverlay.some((o) => 'patch' in o), false, 'unit applies no patch');
   assert.match(fx.unit.r.stdout, /subagents: none spawned/);
   assert.deepEqual(fx.unit.result.subagents.notes, ['none spawned: this unit run measures the unit agent working alone, not a unit spawning workers']);
+});
+
+test('#494: pair runs as the unit agent on today\'s unit.md with the pair patch applied, and overlays no tester.md', () => {
+  const cur = fx.current.report;
+  const unit = fx.unit.report;
+  const pair = fx.pair.report;
+  assert.deepEqual(pair.argv, unit.argv, 'pair runs the unit command: --agent unit');
+  assert.equal(pair.prompt, cur.prompt);
+  assert.deepEqual(pair.agents.sort(), [...cur.agents].sort(), 'no tester.md beside the ticket harness agents');
+  const patch = readFileSync(join(dirname(RUN), 'arms', 'pair-unit.patch'), 'utf8');
+  assert.ok(patch.startsWith('--- a/agents/unit.md'), 'the patch names the file it patches');
+  assert.deepEqual(Object.keys(pair.agentDefs), ['unit.md']);
+  assert.match(pair.agentDefs['unit.md'], /\r\n/, 'the CRLF source stays CRLF');
+  assert.doesNotMatch(pair.agentDefs['unit.md'], /`tester`/, 'the tester step is gone');
+  assert.match(pair.agentDefs['unit.md'], /writes the failing test first/);
+  assert.match(pair.agentDefs['unit.md'], /^name: unit\r$/m);
+  for (const k of ['skills', 'rules', 'claudeJson', 'harnessCheckout']) assert.deepEqual(pair[k], cur[k], k);
+  // What was overlaid: the variant's blob, today's unit.md it came from, and the patch, each by its git blob.
+  const roundless = join(home, 'pair-variant.md');
+  put(roundless, pair.agentDefs['unit.md']);
+  const cc = join(code, 'claude-config');
+  assert.deepEqual(fx.pair.result.agentOverlay, [{
+    file: 'agents/unit.md',
+    blob: git(cc, 'hash-object', '--no-filters', '--', roundless),
+    source: fx.blobs['unit.md'],
+    patch: 'scripts/ab/arms/pair-unit.patch',
+    patchBlob: git(cc, 'hash-object', '--no-filters', '--', join(dirname(RUN), 'arms', 'pair-unit.patch')),
+  }]);
+  assert.notEqual(fx.pair.result.agentOverlay[0].blob, fx.pair.result.agentOverlay[0].source);
+  // A pair session that spawned a tester is flagged: it is not the pair arm.
+  assert.deepEqual(fx.pair.result.subagents.types, ['tester']);
+  assert.deepEqual(fx.pair.result.subagents.notes, ['pair spawned a tester: this run is not the pair arm, whose unit has no tester step']);
+  assert.match(fx.pair.r.stdout, /note: pair spawned a tester/);
+});
+
+test('#494: a pair round whose live unit.md the patch no longer applies to fails before claude starts, naming both files', () => {
+  const { r, report, result } = fx.drifted;
+  assert.notEqual(r.status, 0);
+  assert.ok(r.stderr.includes(`the pair arm's patch ${join(dirname(RUN), 'arms', 'pair-unit.patch')} no longer applies to ${join(code, 'claude-config', 'agents/unit.md')}`), r.stderr);
+  assert.match(r.stderr, /expected "## Your job", found "## The job"/);
+  assert.equal(report, null, 'claude never ran');
+  assert.equal(result, null);
+  assert.deepEqual(existsSync(join(drifted.temp, 'ab')) ? readdirSync(join(drifted.temp, 'ab')) : [], [], 'no round is left behind');
 });
 
 test('#401: the recorded overlay blobs hash the COPIED file in the round, not the overlay source', () => {
@@ -323,6 +378,7 @@ test("#374: each result records the round's subagents from its own transcripts: 
     models: ['claude-sonnet-5-5'],
     tokens: { subagent: 30, total: 180, share: 0.167 },
     costUsd: { subagent: 0.05, total: 0.25, share: 0.2 },
+    types: [],
     reportedSpawned: 1,
     notes: [],
   });
@@ -333,6 +389,7 @@ test("#374: each result records the round's subagents from its own transcripts: 
       models: [],
       tokens: { subagent: 0, total: 150, share: 0 },
       costUsd: { subagent: 0, total: 0.25, share: 0 },
+      types: [],
       reportedSpawned: 0,
       notes: [],
     }, arm);
@@ -535,7 +592,7 @@ test('grade.mjs excludes a contaminated run, holds a packet that still names its
   appendFileSync(join(runs, 'current-r2', 'diff.patch'), 'diff --git a/tmpl.md b/tmpl.md\n+**What:** <mechanism>\n');
   const r = spawnHarness(GRADE, ['--out', out, '--manifest', join(home, 'm', 'manifest.json')], { home });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /1 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0/);
+  assert.match(r.stdout, /1 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
   assert.equal(readdirSync(join(out, 'packets')).length, 1);
   const key = JSON.parse(readFileSync(join(out, 'blind-key.json'), 'utf8'));
   assert.deepEqual(Object.values(key.packets), [{ ticket: 'claude-config-1', arm: 'current', run: 1 }]);

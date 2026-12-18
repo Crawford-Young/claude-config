@@ -7,9 +7,10 @@
 // blind-key.json and the grade.json of every packet slot grade.mjs wrote. Writes <out>/results.md and
 // <out>/results.json: one row per ticket with each arm's median and range per metric; for each pair
 // (default current minus bare, plus current minus solo when the runs hold solo, unit minus solo when
-// they hold unit and solo, unit minus current when they hold unit; any two arms the runs hold) the
+// they hold unit and solo, unit minus current when they hold unit, pair minus unit when they hold both;
+// any two arms the runs hold) the
 // per-ticket difference and the mean over tickets with seeded bootstrap intervals and tickets won /
-// tied / lost, a pair with solo or unit again over the manifest's spawnExpected tickets, and every ticket
+// tied / lost, a pair with solo, unit or pair again over the manifest's spawnExpected tickets, and every ticket
 // a pair can't compare, with why; each run's subagents (spawned, share of cost); grader agreement on
 // Done-when verdicts, which withholds the quality scores below its floor; and every excluded, held,
 // timed-out, budget-capped and resultless run per arm, and each run whose Bash launched claude itself.
