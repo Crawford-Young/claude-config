@@ -300,7 +300,9 @@ test('buildRepo amends the seed into the merge commit, keeping parent, message, 
   assert.notEqual(sh(dir, ['rev-parse', 'HEAD']), f.merge);
   assert.equal(r.head, sh(dir, ['rev-parse', 'HEAD']));
   assert.equal(fmt(dir, '%B'), 'the PR (#7)\n\nbody line');
-  assert.equal(fmt(dir, '%an|%ae|%aI|%cn|%ce|%cI'), 'Ann Author|ann@a|2026-01-02T03:04:05+00:00|Cy Committer|cy@c|2026-02-03T04:05:06+00:00');
+  // unix seconds: git 2.43 prints a UTC %aI as +00:00, git 2.56 as Z
+  const at = Date.parse('2026-01-02T03:04:05Z') / 1000, ct = Date.parse('2026-02-03T04:05:06Z') / 1000;
+  assert.equal(fmt(dir, '%an|%ae|%at|%cn|%ce|%ct'), `Ann Author|ann@a|${at}|Cy Committer|cy@c|${ct}`);
   assert.equal(sh(dir, ['diff', '--stat', 'HEAD~1', 'HEAD']).includes('a.txt'), true);
 });
 
