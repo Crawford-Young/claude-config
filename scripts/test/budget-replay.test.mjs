@@ -7,7 +7,7 @@ import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execHarness, tempDir } from './_spawn.mjs';
-import { BANDS, isRepeat, mainWindows, renderFigures, replay, replayRun, summarize, summarizeMain } from '../budget-replay.mjs';
+import { BANDS, isRepeat, mainSessions, mainWindows, renderFigures, replay, replayRun, summarize, summarizeMain } from '../budget-replay.mjs';
 
 const prices = {
   models: {
@@ -235,7 +235,7 @@ test('mainWindows: a request whose context falls below half the previous one sta
     cache('dup', 6, 0, 900), // seen in an earlier file (a resumed session replays it)
   ]), prices, seen);
   assert.deepEqual(ws.map((w) => [w.requests, w.peak]), [[3, 120e3], [2, 40e3]]);
-  assert.ok(seen.has('a') && !seen.has('side'));
+  assert.deepEqual([...seen], ['dup'], 'the skip set is read, never written: mainSessions decides which file holds a request (#399)');
 });
 
 test('mainWindows prices clear-at-cap: requests above the cap as paid vs re-priced from a fresh baseline with the restart cache write', async () => {
@@ -296,4 +296,71 @@ test('renderFigures adds a main-session section with the rule, the per-cap table
   assert.match(md, /cannot see/i);
   assert.match(md, /continuation/i);
   assert.doesNotMatch(md, /recommend/i);
+});
+
+// ---- #399: dedup order, the cap's edges, and repricing input/output ----
+
+const mainWindow = async (recs) => (await mainWindows(iter(recs), prices, new Set()))[0].caps.find((c) => c.cap === 150e3);
+const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+
+test('mainSessions: a resumed session that replays its parent gets the same windows whichever file is walked first', async () => {
+  const dir = tempDir('br-resume-');
+  const jsonl = (recs) => recs.map((r) => JSON.stringify(r)).join('\n') + '\n';
+  const shared = [cache('a', 1, 0, 30), cache('b', 2, 30, 70), cache('c', 3, 100, 60)];
+  const parent = { file: join(dir, 'parent.jsonl'), sessionId: 'parent' };
+  const child = { file: join(dir, 'child.jsonl'), sessionId: 'child' };
+  writeFileSync(parent.file, jsonl(shared));
+  writeFileSync(child.file, jsonl([...shared, cache('d', 4, 160, 50), cache('e', 5, 210, 20)]));
+  const shape = (ws) => ws.map((w) => [w.sessionId, w.requests, w.peak, w.caps[0].startedAbove]);
+  const one = shape(await mainSessions([parent, child], prices));
+  const other = shape(await mainSessions([child, parent], prices));
+  assert.deepEqual(one, other);
+  assert.deepEqual(one, [['child', 5, 230e3, false]], 'the shared requests stay in the longer chain, one window from its first request');
+});
+
+test('clear at cap: an unpriced crossing request passes the restart write to the next priced request', async () => {
+  const c = await mainWindow([
+    cache('r1', 1, 0, 30),
+    cache('r2', 2, 30, 70), // 100k
+    cache('r3', 3, 100, 60, { model: 'claude-fable-5-2' }), // 160k, crosses, unpriced
+    cache('r4', 4, 160, 10), // 170k
+  ]);
+  assert.deepEqual([c.requests, c.unpriced], [1, 1]);
+  near(c.counterfactual, kUsd(0, 30 + 70)); // r4 restarts: 30k + its 70k growth since r2, all written
+});
+
+test('clear at cap: requests that dip back under the cap after crossing count on both sides', async () => {
+  const c = await mainWindow([
+    cache('r1', 1, 0, 30),
+    cache('r2', 2, 30, 70), // 100k
+    cache('r3', 3, 100, 60), // 160k: crosses
+    cache('r4', 4, 130, 10), // 140k: back under 150k, same window
+    cache('r5', 5, 140, 30), // 170k
+  ]);
+  assert.equal(c.requests, 3);
+  near(c.actual, kUsd(100, 60) + kUsd(130, 10) + kUsd(140, 30));
+  // fresh contexts: r3 30k + 60k = 90k written; r4 30k + 40k = 70k (60k read + its 10k write); r5 100k (70k read + 30k write)
+  near(c.counterfactual, kUsd(0, 90) + kUsd(60, 10) + kUsd(70, 30));
+});
+
+test('clear at cap: a restart whose crossing request wrote at both 5m and 1h is priced per tier, in that mix', async () => {
+  const c = await mainWindow([
+    cache('r1', 1, 0, 30),
+    cache('r2', 2, 30, 70), // 100k
+    cache('r3', 3, 100, 20, { write1h: 40 }), // 160k: 20k at 5m + 40k at 1h
+  ]);
+  near(c.actual, (100 * 0.2 + 20 * 5 + 40 * 8) / 1e3);
+  near(c.counterfactual, (30 * 5 + 60 * 8) / 1e3); // 90k restart: a third at 5m, two thirds at 1h
+});
+
+test('clear at cap: a repriced request keeps its own input and output', async () => {
+  const c = await mainWindow([
+    cache('r1', 1, 0, 30),
+    cache('r2', 2, 30, 70), // 100k
+    reply('r3', 3, { input: 5, read: 100, write: 60, output: 2 }), // 165k: crosses
+    reply('r4', 4, { input: 3, read: 165, write: 10, output: 4 }), // 178k
+  ]);
+  near(c.actual, (5 * 4 + 2 * 20 + 100 * 0.2 + 60 * 5) / 1e3 + (3 * 4 + 4 * 20 + 165 * 0.2 + 10 * 5) / 1e3);
+  // r3 restarts at 30k + 65k = 95k: 5k input + 90k written; r4 at 30k + 78k = 108k: 3k input, 10k written, 95k read
+  near(c.counterfactual, (5 * 4 + 2 * 20 + 90 * 5) / 1e3 + (3 * 4 + 4 * 20 + 95 * 0.2 + 10 * 5) / 1e3);
 });
