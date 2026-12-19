@@ -3550,20 +3550,18 @@ test('#386: a red check run is never superseded by a run of its name in another 
   }
 });
 
-test('#386: within one check suite the latest attempt of a name counts, but a skipped one never does', () => {
+test('#386: within one check suite every run the API returns counts', () => {
   const both = suiteMerge(shipRepo());
   const run = suiteRun;
-  // A re-run attempt shares its suite: a green attempt after a red one passes.
-  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'success', 10, 5, 7))) assert.equal(r, null, 'a green re-run');
-  for (const r of both(run(2, 'test', 'success', 20, 15, 7), run(1, 'test', 'failure', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a red re-run');
-  // A skipped attempt supersedes nothing.
-  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'skipped', 10, 10, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a skipped re-run');
-  // A running attempt is the one that counts.
-  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', null, 2, null, 7))) assert.match(r || '', /still running: test/, 'a running re-run');
+  // filter=latest already drops superseded attempts, so two runs of one name in a
+  // suite are two jobs (a matrix leg, a shared name:): a red one blocks either way.
+  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'success', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a red job that started first');
+  for (const r of both(run(2, 'test', 'success', 20, 15, 7), run(1, 'test', 'failure', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a red job that started last');
+  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'skipped', 10, 10, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a skipped job');
+  for (const r of both(run(1, 'test', 'success', 20, 15, 7), run(2, 'test', null, 2, null, 7))) assert.match(r || '', /still running: test/, 'a running job');
+  for (const r of both(run(1, 'test', 'success', 20, 15, 7), run(2, 'test', 'success', 10, 5, 7))) assert.equal(r, null, 'two green jobs');
   // One suite is not "more than one check suite".
   for (const r of both(run(2, 'test', 'success', 20, 15, 7), run(1, 'test', 'failure', 10, 5, 7))) assert.doesNotMatch(r, /more than one check suite/);
-  // A full tie keeps the red run.
-  for (const r of both(run(4, 'test', 'success', 10, 5, 7), run(4, 'test', 'failure', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a full tie');
 });
 
 test('#386: a cancelled or stale run in another suite is superseded only by a later fresh green run', () => {
@@ -3644,13 +3642,16 @@ test('#386: gh pr merge blocks on any state it cannot read', () => {
     'PR of another branch': { 'repos/o/r/pulls/12': { number: 12, head: { ref: 'feat/y', sha: SHA_R }, base: { ref: 'main' } } },
     'checks unreadable': { [checks]: null },
     'more checks than one page': { [checks]: { total_count: 101, check_runs: [{ name: 'c', status: 'completed', started_at: at(2), completed_at: at(1) }] } },
-    'check with no time': { [checks]: { total_count: 1, check_runs: [{ name: 'c', status: 'queued', started_at: null, completed_at: null }] } },
+    'check with no time': { [checks]: { total_count: 1, check_runs: [{ name: 'c', status: 'completed', conclusion: 'success', started_at: null, completed_at: null }] } },
     'compare unreadable': { [`repos/o/r/compare/main...${SHA_R}`]: null },
     'compare without behind_by': { [`repos/o/r/compare/main...${SHA_R}`]: { status: 'ahead' } },
   };
   for (const [name, over] of Object.entries(cases)) {
     assert.match(shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, over))) || '', /could not (?:read|compare)|is not feat\/x/, name);
   }
+  // A queued run has no time yet: it is waited on, not an unreadable state.
+  const queued = { [checks]: { total_count: 1, check_runs: [{ name: 'c', status: 'queued', started_at: null, completed_at: null }] } };
+  assert.match(shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, queued))) || '', /still running: c/, 'queued');
   const byBranch = (list) => shipReadyReason('gh pr merge feat/x', dir, null, readyDeps(prApi(SHA_R, { 'repos/o/r/pulls?head=o%3Afeat%2Fx&state=open': list })));
   assert.match(byBranch(null) || '', /could not read/);
   assert.match(byBranch([]) || '', /no open PR/);

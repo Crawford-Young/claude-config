@@ -196,16 +196,17 @@ fixed false verdict; change them only with a test:
   the branch a chained `git push` sends, else the remote branch head; `gh pr
   merge` (`--auto` too) needs check runs on the PR head, every one finished
   with conclusion success, neutral or skipped (a running or red check blocks,
-  named), none older than 60 minutes, and a head not behind its base. Within
-  one check suite (a workflow run's re-run attempts share it) only the latest
-  run of a name counts. A name that ran in more than one suite (a workflow on
+  named), none older than 60 minutes, and a head not behind its base. Every run
+  the API returns counts (its default `filter=latest` already keeps only a
+  re-run's latest attempt, so two runs of a name in one suite are two jobs). A
+  name that ran in more than one suite (a workflow on
   both push and pull_request, or two workflows with a job of that name) counts
   in each: a red run — any conclusion but success, neutral, skipped or
   cancelled — always blocks, and only a cancelled run, or one finished green
   over 60 minutes ago, is passed over, when a later run of that name finished
   green (not skipped) within the 60 minutes. Later means the later
   `started_at` when both runs have one, else the larger id; a skipped run
-  never passes another over, in a suite or across them. A block on such a
+  never passes another over. A block on such a
   name asks to re-run each workflow run that holds it. The
   guard reads that head before the command runs, so in `git push <r> <b> &&
   gh pr merge …` the pushed local commit must already be the PR head (a

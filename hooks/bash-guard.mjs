@@ -2375,42 +2375,32 @@ function laterRun(a, b) {
 
 const skippedRun = (r) => r?.status === 'completed' && r?.conclusion === 'skipped';
 
-/** Does run `a` replace `b` as its suite's run of their name? A skipped run
- *  never replaces one that isn't; else the later; a tie keeps the one that
- *  isn't a finished green, so it fails closed. */
-function replacesInSuite(a, b) {
-  if (skippedRun(a) !== skippedRun(b)) return !skippedRun(a);
-  return laterRun(a, b) ?? (a?.status !== 'completed' || !CHECK_GREEN.has(a?.conclusion));
-}
-
-/** A head's check runs as `{ current, twice }`. Within one check suite (a
- *  workflow run's re-run attempts share it) the latest run of each name counts.
- *  Across suites (a workflow on both push and pull_request, or two workflows
- *  with a job of one name) every suite's run counts, save a cancelled or stale
- *  (finished green over CHECK_MAX_AGE_MS before `now`) one that a later run of
- *  its name, finished green, not skipped and fresh, supersedes. A red run is
- *  never superseded. `twice`: the names that ran in more than one suite. A run
- *  with no name, or no suite, stands alone. */
+/** A head's check runs as `{ current, twice }`. Every run the API returns
+ *  counts: its default filter=latest already keeps only the latest attempt of a
+ *  name in a suite, and two runs of one name left in a suite are two jobs. Across
+ *  suites (a workflow on both push and pull_request, or two workflows with a job
+ *  of one name) a cancelled or stale (finished green over CHECK_MAX_AGE_MS before
+ *  `now`) run is dropped when a later run of its name in another suite finished
+ *  green, not skipped, and fresh. A red run is never dropped. `twice`: the names
+ *  that ran in more than one suite. A run with no name, or no suite, stands alone. */
 function latestRuns(runs, now) {
   const age = (r) => now - Date.parse(r?.completed_at ?? r?.started_at ?? '');
   const freshGreen = (r) => r?.status === 'completed' && CHECK_GREEN.has(r?.conclusion) && !skippedRun(r) && age(r) <= CHECK_MAX_AGE_MS;
   const supersedable = (r) => r?.status === 'completed' && (r?.conclusion === 'cancelled' || (CHECK_GREEN.has(r?.conclusion) && age(r) > CHECK_MAX_AGE_MS));
+  const suiteOf = new Map();
   const byName = new Map();
   for (const r of runs) {
-    const name = typeof r?.name === 'string' ? r.name : {};
     const id = r?.check_suite?.id;
-    const suite = typeof id === 'number' || (typeof id === 'string' && id) ? id : {};
-    if (!byName.has(name)) byName.set(name, new Map());
-    const suites = byName.get(name);
-    const had = suites.get(suite);
-    if (!had || replacesInSuite(r, had)) suites.set(suite, r);
+    suiteOf.set(r, typeof id === 'number' || (typeof id === 'string' && id) ? id : {});
+    const name = typeof r?.name === 'string' ? r.name : {};
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(r);
   }
   const current = [];
   const twice = new Set();
-  for (const [name, suites] of byName) {
-    const each = [...suites.values()];
-    if (each.length > 1) twice.add(name);
-    current.push(...each.filter((r) => !supersedable(r) || !each.some((s) => s !== r && freshGreen(s) && laterRun(s, r) === true)));
+  for (const [name, each] of byName) {
+    if (new Set(each.map((r) => suiteOf.get(r))).size > 1) twice.add(name);
+    current.push(...each.filter((r) => !supersedable(r) || !each.some((s) => suiteOf.get(s) !== suiteOf.get(r) && freshGreen(s) && laterRun(s, r) === true)));
   }
   return { current, twice };
 }
@@ -2456,14 +2446,14 @@ function mergeReady(calls, i, deps) {
     const names = [...new Set(rs.filter((r) => twice.has(r.name)).map((r) => r.name))];
     return names.length ? ` (${names.join(', ')} ran in more than one check suite: re-run each workflow run that holds ${names.length > 1 ? 'one' : 'it'})` : '';
   };
+  const busy = current.filter((r) => r.status !== 'completed');
+  if (busy.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks still running: ${busy.map((r) => r.name ?? '?').join(', ')}. Wait for them to finish green, then merge`;
   let oldest = Infinity;
   for (const r of current) {
     const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');
     if (!Number.isFinite(t)) return `the guard could not read when check ${r?.name ?? '?'} on PR #${n} ran (gh api)`;
     oldest = Math.min(oldest, t);
   }
-  const busy = current.filter((r) => r.status !== 'completed');
-  if (busy.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks still running: ${busy.map((r) => r.name ?? '?').join(', ')}. Wait for them to finish green, then merge`;
   const red = current.filter((r) => !CHECK_GREEN.has(r.conclusion));
   if (red.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks that did not pass: ${red.map((r) => `${r.name ?? '?'} (${r.conclusion ?? 'no conclusion'})`).join(', ')}. Fix them, push, and merge once CI is green${both(red)}`;
   if (now - oldest > CHECK_MAX_AGE_MS) {
