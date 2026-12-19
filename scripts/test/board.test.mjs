@@ -93,6 +93,9 @@ else if (a[0] === 'project' && a[1] === 'item-add') out(fx.addIds?.[a[a.indexOf(
 else if (a[0] === 'project' && a[1] === 'item-edit') { st.option = a[a.indexOf('--single-select-option-id') + 1]; save(); }
 else if (a[0] === 'api') {
   const q = a.find((x) => x.startsWith('query=')) ?? '';
+  const fieldsFail = (kind) => { if (fx.fieldsFail === kind) { process.stderr.write('GraphQL: Field ' + kind + " doesn't exist\\nsecond line\\n"); process.exit(1); } };
+  if (q.includes('setIssueFieldValue')) fieldsFail('setIssueFieldValue');
+  else if (q.includes('issueFields(')) fieldsFail('issueFields');
   if (q.includes('setIssueFieldValue')) out({ data: { setIssueFieldValue: { issue: { id: 'I_x' } } } });
   else if (q.includes('issueFields(')) out({ data: { repository: { issueFields: { nodes: fx.fields ?? [] }, issue: { id: 'I_node', issueFieldValues: { nodes: fx.values ?? [] } } } } });
   else if (q.includes('node(id')) {
@@ -205,13 +208,35 @@ test('start with a bad --priority or --target exits nonzero before any gh call',
   }
 });
 
-test('start --priority on a repo without that field or option exits nonzero before any write', () => {
-  for (const fields of [[FIELDS[0]], [{ ...FIELDS[2], options: [{ id: 'OPT_P0', name: 'P0' }] }]]) {
+test('start --priority on a repo without that field or option starts, writes the rest, then exits nonzero', () => {
+  const cases = [
+    [[FIELDS[0]], `Fields: claude-config#149 Start date ${TODAY} (set), Priority no field, Target date no field`, 1],
+    [[{ ...FIELDS[2], options: [{ id: 'OPT_P0', name: 'P0' }] }], 'Fields: claude-config#149 Start date no field, Priority no Urgent option, Target date no field', 0],
+  ];
+  for (const [fields, line, nWrites] of cases) {
     const stub = ghStub({ options: OPTIONS, fields });
     const r = runBoard(['start', 'claude-config#149', '--priority', 'Urgent'], stub);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /Priority/);
-    assert.deepEqual(stub.calls().map((c) => c[0]), ['api'], 'only the issueFields read');
+    assert.match(r.stdout, /^Board: claude-config#149 -> In Progress$/m);
+    assert.equal(fieldsLine(r.stdout), line);
+    const calls = stub.calls();
+    assert.equal(verb(calls, 'issue', 'edit').length, 1, 'labelled');
+    assert.equal(verb(calls, 'project', 'item-edit').length, 1, 'In Progress');
+    assert.equal(fieldWrites(calls).length, nWrites);
+  }
+});
+
+test('a failing issue-fields read or write never fails start: label + In Progress, then a not-set line', () => {
+  for (const fieldsFail of ['issueFields', 'setIssueFieldValue']) {
+    const stub = ghStub({ options: OPTIONS, fields: FIELDS, fieldsFail });
+    const r = runBoard(['start', 'claude-config#149', '--priority', 'High'], stub);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^Board: claude-config#149 -> In Progress$/m);
+    assert.equal(fieldsLine(r.stdout), `Fields: claude-config#149 not set: GraphQL: Field ${fieldsFail} doesn't exist`);
+    const calls = stub.calls();
+    assert.equal(verb(calls, 'issue', 'edit').length, 1, 'labelled');
+    assert.equal(verb(calls, 'project', 'item-edit').length, 1, 'In Progress');
   }
 });
 
