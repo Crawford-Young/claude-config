@@ -411,10 +411,10 @@
    "kind": "hook",
    "label": "subagent-budget",
    "file": "hooks/subagent-budget.mjs",
-   "summary": "PreToolUse (no matcher) — the hand-back budget stop inside subagents (#381): reads the subagent's own context from <session>/subagents/agent-<agent_id>.jsonl; main sessions (no agent_id) are context-gauge's.",
+   "summary": "PreToolUse (no matcher) — the hand-back budget stop inside subagents (#381): reads the subagent's own context from <session>/subagents/agent-<agent_id>.jsonl; main sessions (no agent_id) exit before any lib loads and are context-gauge's.",
    "rules": [
-    "150k soft: one note per agent — finish the step, write the commit-message file, hand back",
-    "200k hard: blocks every tool but Read, Write, Edit, MultiEdit, SubagentHandback, ToolSearch",
+    "150k soft: a note per agent, re-given (max 3) until the transcript records it — finish the step, write any commit-message file, hand back",
+    "200k hard: blocks every tool but Read, Write, Edit, MultiEdit, SubagentHandback, ToolSearch; Read too from hard + 20k",
     "Lines from CLAUDE_CTX_AGENT_SOFT / CLAUDE_CTX_AGENT_HARD; fails open"
    ]
   },
@@ -1336,12 +1336,6 @@
    "to": "hook:_hooklib",
    "kind": "reads",
    "label": "block, run, withClaim, readState/writeState"
-  },
-  {
-   "from": "hook:subagent-budget",
-   "to": "script:lib",
-   "kind": "reads",
-   "label": "isMain"
   },
   {
    "from": "hook:subagent-budget",
