@@ -203,7 +203,7 @@ fixed false verdict; change them only with a test:
   both push and pull_request, or two workflows with a job of that name) counts
   in each: a red run — any conclusion but success, neutral, skipped or
   cancelled — always blocks, and only a cancelled run, or one finished green
-  over 60 minutes ago, is passed over, when a later run of that name finished
+  over 60 minutes ago, is passed over, when a later run of that name in another suite finished
   green (not skipped) within the 60 minutes. Later means the later
   `started_at` when both runs have one, else the larger id; a skipped run
   never passes another over. A block on such a
