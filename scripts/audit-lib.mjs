@@ -1020,11 +1020,11 @@ function markdownUnder(root, dir, only) {
   return out;
 }
 
-/** Stale model stamps in the CLAUDE.md chain (workspace/), workspace/docs/, agents/ and skills/ of the
+/** Stale model stamps in the CLAUDE.md chain (workspace/), workspace/docs/, agents/, rules/ and skills/ of the
  *  claude-config checkout at root. -> [{ file, line, model, modelLine, current }] */
 export function checkStamps(root, prices) {
   const gens = currentGenerations(prices);
-  const files = [...markdownUnder(root, 'workspace', 'CLAUDE.md'), ...markdownUnder(root, 'workspace/docs'), ...markdownUnder(root, 'agents'), ...markdownUnder(root, 'skills')];
+  const files = [...markdownUnder(root, 'workspace', 'CLAUDE.md'), ...markdownUnder(root, 'workspace/docs'), ...markdownUnder(root, 'agents'), ...markdownUnder(root, 'rules'), ...markdownUnder(root, 'skills')];
   return files.flatMap((file) => staleStamps(readFileSync(join(root, file), 'utf8'), gens).map((s) => ({ file, ...s })));
 }
 
@@ -1281,7 +1281,7 @@ export function renderMarkdown(r, { top = 15, session = false } = {}) {
   out.push('', '**SKILL.md reads**', table(['skill', 'reads'], byCount(r.skillReads)));
   out.push('', '**Slash commands**', table(['command', 'uses'], byCount(r.slash)));
   if (r.unusedSkills.length) out.push('', `**Installed skills with 0 invocations:** ${r.unusedSkills.join(', ')}`);
-  out.push('', '**Doc reads**', table(['path', 'reads'], byCount(r.docs).slice(0, top)));
+  out.push('', '**Doc reads**', '_Read calls only: transcripts record no event for an @-import include, so a doc loaded that way is not counted._', '', table(['path', 'reads'], byCount(r.docs).slice(0, top)));
   out.push('', '## Hooks');
   out.push('**Blocks**', table(['hook', 'blocks', 'top reasons'],
     Object.entries(r.hooks.blocks).sort((a, b) => b[1].count - a[1].count)

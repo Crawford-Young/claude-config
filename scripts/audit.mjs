@@ -15,7 +15,7 @@
 // its runs that needed a warm redo or an escalation and a flag where that share is clearly
 // worse than the next model line up (#370). --stamps reads no
 // transcripts: it lists each `verified: YYYY-MM` stamp in the CLAUDE.md chain, workspace/docs/,
-// agents/ and skills/ of --repo (default this checkout) that names a model older than its
+// agents/, rules/ and skills/ of --repo (default this checkout) that names a model older than its
 // line's newest in prices.json, and exits 1 if there is one (a normal run warns too).
 // Accounting: audit-lib.mjs.
 //
