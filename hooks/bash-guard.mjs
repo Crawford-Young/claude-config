@@ -77,7 +77,8 @@
 //      message points at `gh issue comment` for a correction. A `gh api`
 //      write of an issue body (REST `repos/<o>/<r>/issues/<N>` with a body
 //      field or --input, not GET; a graphql updateIssue mutation with a body)
-//      is blocked with no approval path (#419); a GH_HOST counts as
+//      is blocked with no approval path (#419), and so is one whose endpoint
+//      the shell expands into either (#438); a GH_HOST counts as
 //      unreadable unless the target names its host.
 //
 // Scoping (matters as much as the rules): commit-message payloads and heredoc
@@ -2234,14 +2235,15 @@ export function issueBodyReason(raw, cwd, transcriptPath, stateFile = issueBodyS
   // (`&& echo done`), or a group's lone `}` (it runs nothing): any other step
   // may write it first. A stage starts beside gh, so its `>`, `>>`, `>|`, `&>`
   // or `N>file` may truncate the file before gh reads it; an fd dup (`2>&1`,
-  // `>&2`) and `>/dev/null` write no file.
+  // `2>& 1`, `>&2`) and `>/dev/null`, `/dev/stdout` or `/dev/stderr` write no file.
   const writesFile = (o) => {
     const rw = words(o.text, true).map((w) => w.replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g, '""'));
     return rw.some((w, i) => {
       const at = w.indexOf('>');
       if (at < 0) return false;
-      const to = w.slice(at).replace(/^>[>|]?/, '') || (rw[i + 1] ?? '');
-      return !/^(?:&(?:\d+|-)|\/dev\/null)$/.test(to);
+      let to = w.slice(at).replace(/^>[>|]?/, '') || (rw[i + 1] ?? '');
+      if (to === '&') to += rw[i + 1] ?? '';
+      return !/^(?:&(?:\d+|-)|\/dev\/(?:null|stdout|stderr))$/.test(to);
     });
   };
   const readFile = (c, file, what) => {
@@ -2263,6 +2265,7 @@ export function issueBodyReason(raw, cwd, transcriptPath, stateFile = issueBodyS
     `no approval opens it. Write the body with \`gh issue edit ${/^\d+$/.test(n ?? '') ? n : '<N>'} --body-file <file>\`, which rule 13 checks against the live body.`;
   const apiReason = (api, c) => {
     if (api.n !== undefined) return `This \`gh api\` call writes the body of issue ${api.n}, which the guard can't check — ${apiRoute(api.n)}`;
+    if (api.why) return `This \`gh api\` call may write an issue body, which the guard can't check (${api.why}) — ${apiRoute(null)}`;
     for (const q of api.queries) {
       let { text, why } = q;
       if (q.file !== undefined) ({ text, why } = readFile(c, q.file, 'query file'));

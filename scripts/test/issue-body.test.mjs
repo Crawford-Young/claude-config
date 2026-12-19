@@ -1517,3 +1517,113 @@ test('(#430 C3) must still pass: an edit that only ticks a box beside a live ope
   const live = `<!-- note -->\n${DW}`;
   assert.equal(ruled(`gh issue edit 12 --body "${live.replace('- [ ] one', '- [x] one')}"`, live), null);
 });
+
+// ---- #438: rule 13 reads split tags, code spans, redirects and variable endpoints as gh and GitHub do --
+// Renders cited below are cmark-gfm's (GitHub's parser, `cmarkgfm` 2026-12-19): this session's proxy
+// refuses `gh api markdown` (HTTP 403, api.github.com, repository-scoped endpoints only).
+
+test('(#438) a <details tag split across lines opens a region: a box moved into it is lost', () => {
+  // cmark-gfm (d_splitTag, d_splitOpen): `<details` then `>` / `open>` on the next line is an HTML block; box two renders inside <details>.
+  assert.deepEqual(change(DW, '## Done when\n- [ ] one\n\n<details\n>\n<summary>s</summary>\n\n- [ ] two\n\n</details>'), { line: '- [ ] two' }, 'd_splitTag');
+  assert.deepEqual(change(DW, '## Done when\n- [ ] one\n\n<details\nopen>\n<summary>s</summary>\n\n- [ ] two\n\n</details>'), { line: '- [ ] two' }, 'd_splitOpen');
+});
+
+test('(#438) must still pass: a split <details tag already live with its box ticked in place, and a box after a split closer', () => {
+  const live = '## Done when\n- [ ] one\n\n<details\nopen>\n<summary>s</summary>\n\n- [ ] two\n\n</details\n>';
+  assert.equal(change(live, live.replace('- [ ] two', '- [x] two')), null, 'ticked inside');
+  assert.equal(change(DW, '## Done when\n- [ ] one\n\n<details\n>\n<summary>s</summary>\n\n</details\n>\n\n- [ ] two'), null, 'after the split closer');
+});
+
+test('(#438) a code span closes only on a backtick run of its own length: a <details> a longer run leaves open is a tag', () => {
+  // cmark-gfm (s_partDetails): "`a <details> ``" is <p>`a <details> ``</p>: no span, so <details> is raw HTML and box two sits inside it.
+  assert.deepEqual(change(DW, '## Done when\n- [ ] one\n\n`a <details> ``\n\n- [ ] two\n\n</details>'), { line: '- [ ] two' }, 's_partDetails');
+  // cmark-gfm: "\`a <details> `" is <p>`a <details> `</p>: an escaped backtick opens no span.
+  assert.deepEqual(change(DW, '## Done when\n- [ ] one\n\n\\`a <details> `\n\n- [ ] two\n\n</details>'), { line: '- [ ] two' }, 'escaped opener');
+  assert.deepEqual(change(DW, `${DW}\n\`a <!-- \`\``), { opener: '`a <!-- ``' }, 'an opener a longer run leaves open');
+});
+
+test('(#438) must still pass: a <details> or <!-- inside a span closed by a run of its own length, past a longer or shorter run', () => {
+  // cmark-gfm (s_matched): "`` a <details> ``" is <code>a &lt;details&gt;</code>; "`a``<!--`" is one span holding `` and <!--.
+  assert.equal(change(DW, '## Done when\n- [ ] one\n\n`` a <details> ``\n\n- [ ] two'), null, 'double-run span');
+  assert.equal(change(DW, `${DW}\nUse \`a\`\`<!--\` here.`), null, 'a single-run span holding a double run');
+  assert.equal(change(DW, `${DW}\nUse \`\`a\`<!--\`\` here.`), null, 'a double-run span holding a single run');
+  assert.equal(change(DW, `${DW}\nUse \`C:\\dir\\\` and \`<!--\`.`), null, 'a backslash before a closer is literal in the span');
+});
+
+test('(#438) the code-span deviation: a span GitHub carries across lines is read per line', () => {
+  // cmark-gfm (s_multiline): "a `b" / "c` <details> `d`" is <p>a <code>b c</code> <details> <code>d</code></p>: box two sits
+  // inside <details>. The guard reads spans one line at a time, so it sees "` <details> `" as a span and the box as outside.
+  // Accepted: only a hand-built body pairs backticks across a line break around a tag (#438, below the #291 bar).
+  assert.equal(change(DW, '## Done when\n- [ ] one\n\na `b\nc` <details> `d`\n\n- [ ] two\n\n</details>'), null);
+});
+
+test('(#438) a trailing tail/head stage that writes a file is not after gh reads the body file', () => {
+  const t = tmp();
+  writeFileSync(join(t.dir, 'b.md'), TICKED_ONE);
+  for (const cmd of ['gh issue edit 12 --body-file b.md | tail -1 > log.txt', 'gh issue edit 12 --body-file b.md | tail -1 > b.md', 'gh issue edit 12 -F b.md | head -1 >> b.md', 'gh issue edit 12 -F b.md | head -1 &> b.md']) {
+    const r = ruled(cmd, UNTICKED_ONE, { cwd: t.dir });
+    assert.ok(r, cmd);
+    assert.match(r, /read before the command's other steps run/, cmd);
+  }
+});
+
+test('(#438) must still pass: a trailing tail/head stage writing only to an fd, /dev/null, /dev/stdout or /dev/stderr', () => {
+  const t = tmp();
+  writeFileSync(join(t.dir, 'b.md'), TICKED_ONE);
+  for (const cmd of [
+    'gh issue edit 12 --body-file b.md | tail -1 2>& 1',
+    'gh issue edit 12 --body-file b.md | tail -1 >& 2',
+    'gh issue edit 12 --body-file b.md | tail -1 >/dev/stderr',
+    'gh issue edit 12 --body-file b.md | head -1 > /dev/stdout',
+    'gh issue edit 12 --body-file b.md | tail -1 2>/dev/null',
+  ]) {
+    assert.equal(ruled(cmd, UNTICKED_ONE, { cwd: t.dir }), null, cmd);
+  }
+});
+
+test('(#438) gh api with its endpoint in a variable: a body write is blocked as uncheckable, a read query is read', () => {
+  for (const cmd of [
+    `EP=graphql; gh api "$EP" ${GQL_Q}`,
+    `gh api "$EP" ${GQL_Q}`,
+    `gh api $(echo graphql) ${GQL_Q}`,
+    'EP=repos/o/r/issues/5; gh api -X PATCH "$EP" -f body=x',
+    'R=o/r; gh api -X PATCH "repos/$R/issues/5" -f body=x',
+    'gh api "${API}/issues/5" --method PATCH --input b.json',
+  ]) {
+    const r = ruled(cmd, ONE);
+    assert.ok(r, cmd);
+    assert.match(r, /gh api/, cmd);
+  }
+  assert.equal(ruled(`gh api "$EP" -f query='{ viewer { login } }'`, ONE), null, 'a variable endpoint with a read query');
+});
+
+test('(#438) must still pass: a variable endpoint that cannot be an issue or graphql write', () => {
+  for (const cmd of [
+    'gh api "$EP"',
+    'gh api "$EP" --jq .title',
+    'gh api "repos/o/r/issues/$N/comments" -f body=x',
+    'gh api "repos/$R/pulls/5" -X PATCH -f body=x',
+    'gh api -X GET "$EP" -f body=x',
+    'gh api "$EP" -f title=x',
+  ]) {
+    assert.equal(ruled(cmd, ONE), null, cmd);
+  }
+});
+
+test('(#438) a case-folded GRAPHQL endpoint is read as graphql', () => {
+  for (const endpoint of ['GRAPHQL', 'GraphQL', 'https://api.github.com/GRAPHQL']) {
+    const r = ruled(`gh api ${endpoint} ${GQL_Q}`, ONE);
+    assert.ok(r, endpoint);
+    assert.match(r, /graphql/, endpoint);
+  }
+});
+
+test('(#438) a graphql field key holding a variable may be body: an updateIssue call is blocked', () => {
+  const q = `-f query='mutation($i:UpdateIssueInput!){ updateIssue(input:$i){ issue { id } } }' -F i[id]=I`;
+  for (const key of ['"i[$K]=x"', 'i[$K]=x', '"i[${K}]=x"', '"$K=x"']) {
+    const r = ruled(`K=body; gh api graphql ${q} -F ${key}`, ONE);
+    assert.ok(r, key);
+    assert.match(r, /updateIssue/, key);
+  }
+  assert.equal(ruled(`gh api graphql -f query='{ viewer { login } }' -F "i[$K]=x"`, ONE), null, 'no updateIssue: a variable key is harmless');
+});
