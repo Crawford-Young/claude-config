@@ -35,7 +35,7 @@ Read the issue (`gh issue view <N> -R <owner>/<repo>`) and the rules file your b
 - Verify a worker's claim you act on against source first (re-run its command, read its rc), because a report can describe a tree that has since changed.
 - Resume a worker only while it is under 5 minutes idle and under 150k; else dispatch it fresh with a new role label, because a late resume rewrites the whole cache.
 - Hold yourself and every worker under the subagent-budget lines (soft 150k, hard 200k): at the soft line, write the commit-message file and hand back, because past the hard line `hooks/subagent-budget.mjs` blocks every tool but Read, Write, Edit, MultiEdit, SubagentHandback and ToolSearch.
-- Spawn no more workers than the cap your brief names (a director's later message raising or lowering it replaces it), counting re-dispatches and fix-round fresh workers but not a warm resume; at the cap, write the commit-message file and hand back `NOT READY` with what is left, because the director sizes the ticket's spend.
+- Spawn no more workers than the cap your brief names (a director's later message raising or lowering it replaces it), counting re-dispatches and fix-round fresh workers but not a warm resume; at the cap, write the commit-message file and hand back `NOT READY` with what is left, because the director sizes the ticket's spend. The review-round cap (`agents/ROUTING.md`) wins over it: 2 same-class FAILs escalate even with spawns left (#497).
 
 ## Fix rounds
 
