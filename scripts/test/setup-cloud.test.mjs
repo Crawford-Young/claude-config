@@ -195,6 +195,10 @@ test('rokit: installs each [tools] pin from its release, double- or single-quote
       '',
       '[other]',
       'stray = "acme/stray@9.9.9"',
+      '[tools]',
+      'dots = "../..@1.0.0"',
+      '[[arr]]',
+      'stray = "acme/stray@9.9.9"',
       '',
     ].join('\n'),
   );
@@ -211,6 +215,7 @@ test('rokit: installs each [tools] pin from its release, double- or single-quote
   assert.ok(s.urls().every((u) => u.startsWith('https://github.com/acme/')));
   assert.match(r.stderr, /missing 1\.0\.0 install failed/);
   assert.match(r.stderr, /broken = "no-slash-here"/, 'a malformed [tools] line warns');
+  assert.match(r.stderr, /dots = "\.\.\/\.\.@1\.0\.0"/, 'a dot-only owner or repo warns');
   assert.doesNotMatch(r.stderr, /faketool|quoted|stray/);
   assert.match(r.stdout, /setup-cloud: done/);
 

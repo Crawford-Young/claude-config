@@ -40,14 +40,14 @@ warn() { echo "setup-cloud: WARNING: $*" >&2; }
 # either quote); any other line in that table warns. Other tables are not tools.
 rokit_pins() {
     local line table="" header pin blank
-    header='^[[:space:]]*\[([^]]*)\][[:space:]]*(#.*)?$'
-    pin="^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*([\"'])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)@([A-Za-z0-9_.+-]+)([\"'])[[:space:]]*(#.*)?$"
+    header='^[[:space:]]*(\[+[^]]*\]+)'
+    pin="^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*=[[:space:]]*([\"'])([A-Za-z0-9][A-Za-z0-9_.-]*)/([A-Za-z0-9][A-Za-z0-9_.-]*)@([A-Za-z0-9_.+-]+)([\"'])[[:space:]]*(#.*)?$"
     blank='^[[:space:]]*(#.*)?$'
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         if [[ $line =~ $header ]]; then
-            table="${BASH_REMATCH[1]//[[:space:]]/}"
-        elif [ "$table" != tools ] || [[ $line =~ $blank ]]; then
+            table="${BASH_REMATCH[1]//[[:space:]]/}"  # [[x]] arrays never equal [tools]
+        elif [ "$table" != '[tools]' ] || [[ $line =~ $blank ]]; then
             continue
         elif [[ $line =~ $pin ]] && [ "${BASH_REMATCH[2]}" = "${BASH_REMATCH[6]}" ]; then
             echo "${BASH_REMATCH[1]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]} ${BASH_REMATCH[5]}"
