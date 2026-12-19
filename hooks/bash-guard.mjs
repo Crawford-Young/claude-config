@@ -1017,9 +1017,10 @@ function enterable(p, made) {
 /** `dirs` without `dir` and without repeats. */
 const otherDirs = (dir, dirs) => [...new Set(dirs)].filter((d) => d !== dir);
 
-/** A `||` branch that ends the shell: its last command an exit or return,
- *  alone or in a `{ … }` group (a `( … )` exit ends only its subshell). */
-const ENDS_SHELL = /(?:^|[;\n{]\s*)(?:exit|return)(?:\s+[\w$-]+)?\s*;?\s*\}?$/;
+/** A `||` branch that ends the shell: its last command an exit, alone or in a
+ *  `{ … }` group (a `( … )` exit ends only its subshell; `return` ends only a
+ *  function, and at top level of `bash -c` fails and runs on). */
+const ENDS_SHELL = /(?:^|[;\n{]\s*)exit(?:\s+[\w$-]+)?\s*;?\s*\}?$/;
 const WORKTREE_ADD_VALUE = /^(?:-b|-B|--reason)$/;
 const CLONE_VALUE = /^(?:-o|--origin|-b|--branch|-u|--upload-pack|--reference|--reference-if-able|--separate-git-dir|--depth|--shallow-since|--shallow-exclude|-c|--config|--template|-j|--jobs|--filter|--server-option|--bundle-uri|--ref-format)$/;
 
