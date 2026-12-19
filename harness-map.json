@@ -344,7 +344,7 @@
     "No Set-Content/Out-File",
     "claude-config main never switches branch, restores files or takes a commit; literal cd/-C paths only (#368), and the dir a failed literal cd leaves (#382)",
     "claude --model fable needs FABLE OK",
-    "git push / gh pr create / gh pr merge need an approving AskUserQuestion answer or typed user prompt in the transcript (never a peer, tool, hook or notification record), single-use per verb — or, when its first gated call is a lone canonical push/PR create/merge command, bound to that branch's whole ship until its merge, every later gated call a lone canonical command for it (#305); a one-shot approval binds at its first canonical call for the target its one-shot calls read, and a multi-question answer binds per repo its questions name (#456); a remote branch delete (push --delete, -d, or :branch refspecs only) is exempt like --dry-run; a negator refuses only the act it negates",
+    "git push / gh pr create / gh pr merge need an approving AskUserQuestion answer or typed user prompt in the transcript (never a peer, tool, hook or notification record), single-use per verb — or, when its first gated call is a lone canonical push/PR create/merge command, bound to that branch's whole ship until its merge, every later gated call a lone canonical command for it (#305); a one-shot approval binds at its first canonical call for the target its one-shot calls read when no other step could change it, and an answer with repo-labelled questions binds per repo name, a repo no label names blocked (#456); a remote branch delete (push --delete, -d, or :branch refspecs only) is exempt like --dry-run; a negator refuses only the act it negates",
     "Command substitutions (`…`, $(…), <(…)) are parsed as commands; single-quoted text stays literal",
     "One gated verb per Bash call unless the command is a canonical chain for one branch (`git push -u <r> <b> && gh pr create …`, #456) — any other compound with two is blocked unspent",
     "A node/bun -e script or deno eval holding a shell substitution is blocked (#258)",
@@ -802,7 +802,7 @@
    "kind": "store",
    "label": "push-gate-approvals.json",
    "file": "~/.claude/push-gate-approvals.json",
-   "summary": "Per push approval (keyed by transcript record uuid): the verbs it has spent (#75) with a one-shot pin (`@pins`, #456), or the repo#branch it is bound to with its calls' tool_use_ids, create and merge (#305); a per-repo answer keys `<uuid>#<host/owner/repo>` (#456). Self-trims to the newest 200 keys. CLAUDE_PUSH_GATE_STATE overrides the path.",
+   "summary": "Per push approval (keyed by transcript record uuid): the verbs it has spent (#75) with a one-shot pin (`@pins`, #456), or the repo#branch it is bound to with its calls' tool_use_ids, create and merge (#305); a per-repo answer keys `<uuid>#<repo name>` (#456). Self-trims to the newest 200 keys. CLAUDE_PUSH_GATE_STATE overrides the path.",
    "external": true
   },
   {
