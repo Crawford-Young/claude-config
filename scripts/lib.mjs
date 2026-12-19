@@ -104,11 +104,12 @@ export function readIfExists(p) {
 // ({ sha, verdict: 'PASS'|'FAIL', at, gates }); bash-guard reads it before a `gh pr create`.
 // The common dir, so every worktree of a clone shares one set.
 
-const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** A full git object name: 40 hex (SHA-1) or 64 (SHA-256), lowercase. */
+export const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 /** The stamp file for `sha` in `repo`'s clone, or null when `repo` is not a git checkout or `sha` no full SHA. */
 export function qaStampFile(repo, sha) {
-  if (!repo || !SHA.test(sha ?? '')) return null;
+  if (!repo || !FULL_SHA.test(sha ?? '')) return null;
   const r = spawnSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
   const common = r.status === 0 ? (r.stdout || '').trim() : '';
   return common ? join(resolve(repo, common), 'qa-stamps', `${sha}.json`) : null;

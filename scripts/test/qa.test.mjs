@@ -565,6 +565,26 @@ test('CLI #386: a dirty tree, an untracked file, a --gate subset and a non-git d
   assert.match(`${plain.stdout}${plain.stderr}`, /qa-stamp: none \(not a git checkout/);
 });
 
+test('CLI #386: a run whose gate moves HEAD or dirties the tree stamps nothing', () => {
+  // The gate commits: HEAD moves under the run, so neither the old nor the new HEAD was what ran.
+  const moved = gitRepo({
+    'scripts/verify-frontmatter.mjs': `import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'mid-run']);\n`,
+  });
+  const start = headOf(moved);
+  const m = qaRun(moved);
+  assert.equal(m.status, 0, `${m.stdout}${m.stderr}`);
+  assert.notEqual(headOf(moved), start);
+  assert.match(`${m.stdout}${m.stderr}`, new RegExp(`qa-stamp: none \\(HEAD or the tree changed during the run: now ${headOf(moved)}\\)`));
+  assert.equal(stampOf(moved, start), null);
+  assert.equal(stampOf(moved), null);
+  // The gate leaves an untracked file: the tree the stamp would name is not the one on disk.
+  const dirtied = gitRepo({ 'scripts/verify-frontmatter.mjs': `import { writeFileSync } from 'node:fs';\nwriteFileSync('left-behind.txt', 'x');\n` });
+  const d = qaRun(dirtied);
+  assert.equal(d.status, 0, `${d.stdout}${d.stderr}`);
+  assert.match(`${d.stdout}${d.stderr}`, /qa-stamp: none \(HEAD or the tree changed during the run: the tree is not clean/);
+  assert.equal(stampOf(dirtied), null);
+});
+
 test('CLI #386: a run in a linked worktree stamps into the shared common dir', () => {
   const r = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0) });
   const wt = join(tempDir('qa-wt-'), 'wt');

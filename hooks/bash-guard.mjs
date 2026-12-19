@@ -60,10 +60,12 @@
 //      when every call under it errored.
 //      Beside the approval, before it is read (shipReadyReason, #386): a
 //      `gh pr create` needs a qa.mjs PASS stamp for the commit its PR opens
-//      on, and a `gh pr merge` a PR whose head has check runs, none older than
-//      60 minutes, and is not behind its base. Both read through `gh api`
-//      (REST); a call the guard can't read as canonical, or state it can't
-//      read, blocks.
+//      on, and a `gh pr merge` a PR whose head has check runs, all finished
+//      success/neutral/skipped, none older than 60 minutes, and is not behind
+//      its base; a push chained before the merge must send that head already.
+//      Both read through `gh api` (REST); a call the guard can't read as
+//      canonical, or state it can't read, blocks. A `--help`/`-h` call reads
+//      nothing here.
 //  12. A node/bun inline script (-e/--eval/-p/--print) or a deno eval script
 //      holding a substitution its shell runs before the runtime starts: in
 //      bash an unescaped backtick or `$(` outside single quotes, in PowerShell
@@ -89,6 +91,9 @@
 //      is blocked with no approval path (#419), and so is one whose endpoint
 //      the shell expands into either (#438); a GH_HOST counts as
 //      unreadable unless the target names its host.
+//  14. any command whose raw text names `qa-stamps`, any case (#386): the
+//      verdict stamps rule 8 ships on are written only by qa.mjs, through
+//      node fs, so no shell command needs to name their dir.
 //
 // Scoping (matters as much as the rules): commit-message payloads and heredoc
 // bodies not fed to an interpreter are stripped before any rule reads the
@@ -147,7 +152,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { isMain, readQaStamp } from '../scripts/lib.mjs';
+import { FULL_SHA, isMain, readQaStamp } from '../scripts/lib.mjs';
 import {
   BILLED_MODEL,
   block,
@@ -569,12 +574,19 @@ function gatePiped(cmds) {
   return cmds.some((g) => isGate(g) && masked(g));
 }
 
-/** The static rules (1-4, 12) on one command. `tool` is the payload's
+/** The static rules (1-4, 12, 14) on one command. `tool` is the payload's
  *  tool_name: only off Bash are `sc`/`ac` PowerShell's content-cmdlet aliases
  *  (in Git Bash, `sc` is Windows' sc.exe); null (no tool, as in a replay)
  *  reads them as aliases. It is also the shell the command is parsed in (newScope). */
 export function staticCheck(raw, cwd = null, tool = null) {
   if (!raw) return null;
+
+  // 14. the qa verdict stamps (#386): any command naming their dir, as raw
+  //     text — cheap, and a stamp has one writer, qa.mjs, through node fs.
+  if (/qa-stamps/i.test(raw)) {
+    return 'qa-stamps holds the qa verdict stamps bash-guard ships on; they are written only by `node scripts/qa.mjs` (a full run on a clean tree). No other command may name that dir — run qa.mjs instead (#386).';
+  }
+
   const cmd = scrub(raw);
 
   // 1. git add -A/--all/. and git commit -a/--all, any flag order/combination,
@@ -2294,7 +2306,8 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
 // no `gh pr` or GraphQL); anything unread blocks.
 
 const CHECK_MAX_AGE_MS = 60 * 60_000;
-const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// A check run's conclusions that count as green.
+const CHECK_GREEN = new Set(['success', 'neutral', 'skipped']);
 
 /** A `gh api` GET of `path` on `host`, parsed, or null on any failure.
  *  `CLAUDE_SHIP_API_STUB` names a JSON file of path → response to answer from
@@ -2358,10 +2371,13 @@ function createReady(calls, i, deps) {
   return `gh pr create would open a PR on ${at}, which has no qa.mjs PASS stamp in ${where}: run \`node ~/code/claude-config/scripts/qa.mjs <repo>\` on a clean tree at that commit`;
 }
 
-/** Why `gh pr merge` (`c`) may not merge, or null: its PR (by number, else
- *  the one open PR for its branch) needs check runs on its head, none older
- *  than CHECK_MAX_AGE_MS, and a head not behind its base. */
-function mergeReady(c, deps) {
+/** Why `gh pr merge` (call `i` of `calls`) may not merge, or null: its PR (by
+ *  number, else the one open PR for its branch) needs check runs on its head,
+ *  all finished green and none older than CHECK_MAX_AGE_MS, and a head not
+ *  behind its base. The guard reads that head before the chain runs, so a push
+ *  earlier in the chain must send the commit already there. */
+function mergeReady(calls, i, deps) {
+  const c = calls[i];
   const api = apiOf(c.slug, deps);
   let pr;
   if (c.pr) pr = api.get(`pulls/${c.pr}`);
@@ -2376,6 +2392,14 @@ function mergeReady(c, deps) {
   const base = pr?.base?.ref;
   if (!FULL_SHA.test(sha ?? '') || !base) return `the guard could not read PR #${n}'s head and base (gh api)`;
   if (pr.head.ref !== c.branch) return `PR #${n}'s head is ${pr.head.ref}, which is not ${c.branch}`;
+  const push = calls.slice(0, i).findLast((x) => x.verb === 'git push');
+  if (push) {
+    const sent = localSha(push.dir, push.branch);
+    if (!sent) return `the guard could not read the commit ${push.branch} names in ${push.dir}`;
+    if (sent !== sha) {
+      return `this chain pushes ${sent.slice(0, 12)} (${push.target}) but PR #${n}'s head is ${sha.slice(0, 12)}: the guard read that head's checks before the push moves it, so the merge would land a commit CI has not run on. Run the push alone, wait for CI to go green on the new head, then merge`;
+    }
+  }
   const checks = api.get(`commits/${sha}/check-runs?per_page=100`);
   const runs = checks?.check_runs;
   if (!Array.isArray(runs) || typeof checks.total_count !== 'number' || runs.length < checks.total_count) return `the guard could not read every check run on PR #${n}'s head ${sha.slice(0, 12)} (gh api)`;
@@ -2387,6 +2411,10 @@ function mergeReady(c, deps) {
     if (!Number.isFinite(t)) return `the guard could not read when check ${r?.name ?? '?'} on PR #${n} ran (gh api)`;
     oldest = Math.min(oldest, t);
   }
+  const busy = runs.filter((r) => r.status !== 'completed');
+  if (busy.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks still running: ${busy.map((r) => r.name ?? '?').join(', ')}. Wait for them to finish green, then merge`;
+  const red = runs.filter((r) => !CHECK_GREEN.has(r.conclusion));
+  if (red.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks that did not pass: ${red.map((r) => `${r.name ?? '?'} (${r.conclusion ?? 'no conclusion'})`).join(', ')}. Fix them, push, and merge once CI is green`;
   if (now - oldest > CHECK_MAX_AGE_MS) return `PR #${n}'s checks are older than 60 minutes (the oldest ran ${Math.round((now - oldest) / 60_000)} min ago): re-run them, so the green is today's`;
   const cmp = api.get(`compare/${base}...${sha}`);
   if (typeof cmp?.behind_by !== 'number') return `the guard could not compare PR #${n}'s head with ${base} (gh api)`;
@@ -2394,15 +2422,35 @@ function mergeReady(c, deps) {
   return null;
 }
 
+/** Does gh call `args` (every word after `gh`) ask for `gh pr <action>`'s help?
+ *  Only a `--help`/`-h` no earlier flag can take as its value, before any `--`:
+ *  a flag the guard doesn't read may take the next word, so it ends the scan. */
+function asksHelp(action, args) {
+  const [value, bool] = action === 'create' ? [CREATE_VALUE, CREATE_BOOL] : [MERGE_VALUE, MERGE_BOOL];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') return true;
+    if (a === '--') return false;
+    if (!a.startsWith('-') || bool.has(a) || (a.startsWith('--') && a.includes('='))) continue;
+    if (!value.has(a)) return false;
+    i++;
+  }
+  return false;
+}
+
 /** 8. Why a `gh pr create` or `gh pr merge` in `raw` may not ship yet (#386), or
- *  null; a lone push, `--disable-auto` and every non-gated command read nothing.
- *  Runs before the approval check, so a block never spends an approval.
+ *  null; a lone push, `--disable-auto`, a `--help`/`-h` call and every non-gated
+ *  command read nothing. Runs before the approval check, so a block never
+ *  spends an approval.
  *  `deps`: `ghApi(host, path)` (default `gh api`), `now()`, `stamp(dir, sha)`
  *  and canonicalShip's `prHead`. */
 export function shipReadyReason(raw, cwd, tool = null, deps = {}) {
   const verbs = gatedVerbs(raw, cwd, tool);
   const prVerbs = verbs.filter((v) => v !== 'git push');
   if (!prVerbs.length) return null;
+  // Help ships nothing; the approval gate still reads it as main does.
+  const prCalls = ghCalls(scrub(raw), cwd, tool).filter((c) => c.sub === 'pr' && (c.action === 'create' || c.action === 'merge'));
+  if (prCalls.every((c) => asksHelp(c.action, c.args))) return null;
   const read = shipCalls(raw, cwd, tool, deps);
   const seen = read.calls?.map((c) => c.verb).sort().join() ?? '';
   const why = read.why ?? (seen === [...verbs].sort().join() ? null : `the guard reads it as ${verbs.join(', ')}`);
@@ -2416,7 +2464,7 @@ export function shipReadyReason(raw, cwd, tool = null, deps = {}) {
   for (const [i, c] of read.calls.entries()) {
     let reason = null;
     if (c.verb === 'gh pr create') reason = createReady(read.calls, i, deps);
-    else if (c.verb === 'gh pr merge' && (c.use.merge || c.use.auto)) reason = mergeReady(c, deps);
+    else if (c.verb === 'gh pr merge' && (c.use.merge || c.use.auto)) reason = mergeReady(read.calls, i, deps);
     if (reason) return `${reason} (#386). Nothing was spent.`;
   }
   return null;
