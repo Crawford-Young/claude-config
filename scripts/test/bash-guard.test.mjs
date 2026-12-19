@@ -2418,21 +2418,25 @@ test('#305: a newer refusing answer blocks a bound branch', () => {
   assert.ok(pushGateReason('gh pr merge --rebase', dir, transcriptOf(h, approve, typed('wait — hold off')), stateFile));
 });
 
-test('#305: a non-canonical first call spends one-shot as on main, and the answer never binds', () => {
+test('#305: a non-canonical first call spends one-shot as on main; only a later lone canonical call for the branch it read binds (#456)', () => {
   const dir = shipRepo();
   const run = shipGate(dir);
   assert.equal(run(`cd ${dir.replaceAll('\\', '/')} && git add a && git commit -m m && git push -u origin feat/x`), null);
-  const again = run('git push origin feat/x');
+  // Another branch, or another non-canonical push, is still spent.
+  const again = run('git push origin feat/other');
   assert.match(again || '', /already spent/);
   assert.match(again, /lone canonical command/);
+  assert.match(run('git status && git push origin feat/x') || '', /already spent/);
+  // A lone call for the branch the first one read binds the ship from here.
   assert.equal(run('gh pr create --fill'), null);
   assert.equal(run('gh pr merge --rebase'), null);
-  assert.match(run('gh pr merge --rebase') || '', /already spent/);
+  assert.match(run('gh pr merge --rebase') || '', /merged/);
 });
 
-test('#305: a first call holding two gated verbs blocks as on main, and spends nothing', () => {
+test('#305: a first call holding two gated verbs that is not a canonical chain blocks as on main, and spends nothing', () => {
   const run = shipGate(shipRepo());
-  assert.match(run('git push origin feat/x && gh pr create --fill') || '', /holds 2 gated verbs/);
+  assert.match(run('git push origin feat/x && git status && gh pr create --fill') || '', /holds 2 gated verbs/);
+  assert.match(run('git push origin feat/x; gh pr create --fill') || '', /holds 2 gated verbs/);
   // Nothing was spent: a canonical push still binds.
   assert.equal(run('git push origin feat/x'), null);
   assert.equal(run('git push origin feat/x'), null);
@@ -2642,7 +2646,11 @@ test('#305 #147: a bound merge that errored is refunded; a binding whose every c
   const { stateFile: s3 } = pushGateTmp();
   assert.equal(run('git push origin feat/typo', 'toolu_A', s3), null);
   assert.equal(run('git status && git push origin feat/x', 'toolu_B', s3), null);
-  assert.match(run('git push origin feat/x', 'toolu_C', s3) || '', /already spent/);
+  assert.match(run('git push origin feat/typo', 'toolu_C', s3) || '', /already spent/);
+  // A later lone push of the branch that one-shot call read binds it (#456), and
+  // an upgraded binding is never released: the typo branch stays spent.
+  assert.equal(run('git push origin feat/x', 'toolu_A2', s3), null);
+  assert.match(run('git push origin feat/typo', 'toolu_D', s3) || '', /covers github\.com\/o\/r#feat\/x/);
 });
 
 // gh's own wording when a merge went through and its --delete-branch cleanup
@@ -2786,4 +2794,232 @@ test('#305 review 4.4: an unreadable git config fails closed', () => {
   writeFileSync(join(bad, '.git', 'config'), '[core\n[remote "origin"]\n\turl = https://github.com/o/r.git\n');
   assert.equal(gitConfig(bad), null);
   for (const cmd of ['git push origin feat/x', 'gh pr create --fill', 'gh pr merge --rebase']) assert.ok(canonicalShip(cmd, bad).why, cmd);
+});
+
+// --- #456: one answer per branch covers the ship shapes sessions use ----------
+
+/** A repo named `name` on `branch` in `parent`, whose origin is github.com/o/<name>. */
+function namedRepo(parent, name, branch) {
+  const dir = join(parent, name);
+  execFileSync('git', ['init', '-q', '-b', branch, dir]);
+  execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'root']);
+  execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', `https://github.com/o/${name}.git`]);
+  return dir;
+}
+
+/** One AskUserQuestion answer record holding several questions. */
+const answeredAll = (answers) => ({ type: 'user', uuid: `a-${Math.random().toString(36).slice(2)}`, toolUseResult: { questions: [], answers } });
+
+/** The real hook on piped JSON, under one transcript and one state file in `h`:
+ *  `(command, cwd, id)` → `{ status, stderr }`. */
+function pipedShip(h, ...records) {
+  const t = transcriptOf(h, ...records);
+  return (command, cwd, id) => spawnHarness(hookPath, [], { input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd, transcript_path: t, tool_use_id: id }), home: h });
+}
+
+test('#456 shape S4: `git push -u <r> <b> && gh pr create …` binds the branch and passes', () => {
+  const run = shipGate(shipRepo());
+  assert.equal(run('git push -u origin feat/x && gh pr create --fill'), null);
+  assert.equal(run('git push origin feat/x 2>&1 | tail -2'), null, 'a CI-fix push rides on it');
+  assert.match(run('gh pr create --fill') || '', /already ran gh pr create/);
+  assert.match(run('git push origin feat/other') || '', /covers github\.com\/o\/r#feat\/x/);
+  assert.equal(run('gh pr merge --squash'), null);
+  assert.match(run('git push origin feat/x') || '', /merged/);
+});
+
+test('#456 shape S3: `git push … && git push …` passes for one branch, blocks for two', () => {
+  const dir = shipRepo();
+  execFileSync('git', ['-C', dir, 'remote', 'add', 'two', 'https://github.com/o/r.git']);
+  let run = shipGate(dir);
+  assert.equal(run('git push -u origin feat/x && git push --force-with-lease origin feat/x'), null);
+  assert.equal(run('git push origin feat/x && git push two HEAD'), null, 'two remotes of one repo are one target');
+  run = shipGate(dir);
+  const two = run('git push origin feat/x && git push origin feat/other');
+  assert.match(two || '', /holds 2 gated verbs.*more than one target/s);
+  assert.match(two, /Nothing was spent/);
+  assert.equal(run('git push origin feat/other'), null, 'nothing was spent: a lone push still binds');
+});
+
+test('#456: a chain under a bound approval passes for its branch and blocks for another', () => {
+  const run = shipGate(shipRepo());
+  assert.equal(run('git push origin feat/x'), null);
+  assert.equal(run('git push origin feat/x && gh pr create --fill'), null);
+  assert.match(run('git push origin feat/x && gh pr create --fill') || '', /already ran gh pr create/);
+  const { h } = pushGateTmp();
+  const other = shipRepo('feat/other', join(h, 'other'));
+  assert.match(run('git push origin feat/other && gh pr create --fill', { cwd: other }) || '', /covers github\.com\/o\/r#feat\/x/);
+});
+
+test('#456: canonicalShip reads a chain of one target, and rejects every other chain', () => {
+  const dir = shipRepo();
+  const fwd = dir.replaceAll('\\', '/');
+  const chain = canonicalShip('git push -u origin feat/x 2>&1 | tail -1 && gh pr create --fill && gh pr merge --auto --squash', dir, null, { prHead });
+  assert.deepEqual(chain, { verb: 'git push && gh pr create && gh pr merge', verbs: ['git push', 'gh pr create', 'gh pr merge'], target: SHIP_X, use: { create: true, auto: true } });
+  assert.equal(canonicalShip(`cd ${fwd}; git push origin feat/x; gh pr create --fill`, tempDir('nogit-'), 'PowerShell').target, SHIP_X);
+  const { h } = pushGateTmp();
+  const other = namedRepo(h, 'other', 'feat/x');
+  for (const [cmd, why] of [
+    ['gh pr merge 12 && git push origin feat/x', /merge must be its last call/],
+    ['gh pr create --fill && gh pr create --fill', /more than one gh pr create/],
+    ['gh pr merge 12 && gh pr merge feat/x', /merge must be its last call|more than one gh pr merge/],
+    [`git push origin feat/x && git -C ${other.replaceAll('\\', '/')} push origin feat/x`, /more than one target/],
+    ['git push origin feat/x && git status && gh pr create --fill', /not a plain `git/],
+    ['git push origin feat/x && cd /tmp && gh pr create --fill', /not `git push`/],
+    ['git push origin feat/x; gh pr create --fill', /another step/],
+    ['git push origin feat/x && gh pr create --fill &&', /no call after/],
+  ]) {
+    assert.match(canonicalShip(cmd, dir, null, { prHead }).why || '', why, cmd);
+  }
+});
+
+test('#456 shape S1: after a non-canonical first push, a lone push of the branch it read binds the ship', () => {
+  const dir = shipRepo();
+  const run = shipGate(dir);
+  assert.equal(run(`cd ${dir.replaceAll('\\', '/')} && git add a && git commit -m m && git push -u origin feat/x`), null);
+  assert.equal(run('git push origin feat/x'), null, 'the CI-fix push');
+  assert.equal(run('git push origin feat/x'), null);
+  assert.equal(run('gh pr create --fill'), null);
+  assert.match(run('gh pr create --fill') || '', /already ran gh pr create/);
+  assert.match(run('git push origin feat/other') || '', /covers github\.com\/o\/r#feat\/x/);
+  assert.match(run('git status && git push origin feat/x') || '', /lone command/);
+  assert.equal(run('gh pr merge --squash'), null);
+  assert.match(run('gh pr merge --squash') || '', /merged/);
+});
+
+test('#456 shape S1: a one-shot PR create carries into the binding; a one-shot merge never upgrades', () => {
+  const dir = shipRepo();
+  let run = shipGate(dir);
+  assert.equal(run('git status && gh pr create --fill'), null);
+  assert.equal(run('git push origin feat/x'), null);
+  assert.match(run('gh pr create --fill') || '', /already ran gh pr create/);
+  run = shipGate(dir);
+  assert.equal(run('gh pr checks --watch && gh pr merge --squash'), null);
+  assert.match(run('gh pr merge --squash') || '', /already spent/);
+  // Its other verbs stay one-shot, as on main.
+  assert.equal(run('git push origin feat/x'), null);
+  assert.match(run('git push origin feat/x') || '', /already spent/);
+});
+
+test('#456: one-shot calls that read different branches leave nothing to bind', () => {
+  const dir = shipRepo();
+  const run = shipGate(dir);
+  assert.equal(run('git status && git push origin feat/x'), null);
+  assert.equal(run('git status && gh pr create --head feat/other'), null);
+  assert.match(run('git push origin feat/x') || '', /already spent/);
+});
+
+test('#456 shape S2: a merge retried after an errored first try passes; after one that did not error it stays spent', () => {
+  const dir = shipRepo();
+  const { h, stateFile } = pushGateTmp();
+  const t = transcriptWithResults(h, { toolu_M: true });
+  const run = (cmd, id, s = stateFile) => pushGateReason(cmd, dir, t, s, id, null, { prHead });
+  assert.equal(run('gh pr checks --watch && gh pr merge 12 --squash', 'toolu_M'), null);
+  assert.equal(run('gh pr merge 12 --squash', 'toolu_M2'), null);
+  const { stateFile: s2 } = pushGateTmp();
+  assert.equal(run('gh pr checks --watch && gh pr merge 12 --squash', 'toolu_OK', s2), null);
+  assert.match(run('gh pr merge 12 --squash', 'toolu_OK2', s2) || '', /already spent/);
+});
+
+test('#456 box 3: one prompt with a question per repo — two repos approved in it both ship', () => {
+  const { h, stateFile } = pushGateTmp();
+  const alpha = namedRepo(h, 'alpha', 'feat/a');
+  const beta = namedRepo(h, 'beta', 'feat/b');
+  const t = transcriptOf(h, answeredAll({ 'alpha: push, PR and merge?': 'Ship it', 'beta: push, PR and merge?': 'Ship it' }));
+  const run = (cmd, cwd) => pushGateReason(cmd, cwd, t, stateFile, undefined, null, { prHead });
+  assert.equal(run('git push -u origin feat/a', alpha), null);
+  assert.equal(run('git push -u origin feat/b && gh pr create --fill', beta), null);
+  assert.equal(run('gh pr create --fill', alpha), null);
+  assert.equal(run('git push origin feat/a', alpha), null);
+  assert.equal(run('gh pr merge --squash', beta), null);
+  assert.equal(run('gh pr merge --squash', alpha), null);
+  // Each repo's binding is its own: used up by its own merge.
+  assert.match(run('git push origin feat/b', beta) || '', /merged/);
+  // Within a repo, a second branch still needs its own answer.
+  execFileSync('git', ['-C', alpha, 'checkout', '-q', '-b', 'feat/a2']);
+  assert.match(run('git push origin feat/a2', alpha) || '', /merged|covers/);
+});
+
+test('#456 box 3: a repo no question names blocks, before or after the named ones ship', () => {
+  const { h } = pushGateTmp();
+  const alpha = namedRepo(h, 'alpha', 'feat/a');
+  const gamma = namedRepo(h, 'gamma', 'feat/c');
+  const prompt = answeredAll({ 'alpha: push, PR and merge?': 'Ship it', 'beta: push, PR and merge?': 'Ship it' });
+  for (const order of [['gamma', 'alpha'], ['alpha', 'gamma']]) {
+    const { stateFile } = pushGateTmp();
+    const t = transcriptOf(h, prompt);
+    const run = (cmd, cwd) => pushGateReason(cmd, cwd, t, stateFile, undefined, null, { prHead });
+    for (const name of order) {
+      if (name === 'gamma') {
+        for (const cmd of ['git push -u origin feat/c', 'gh pr create --fill', 'gh pr merge --squash', 'git status && git push origin feat/c']) {
+          assert.match(run(cmd, gamma) || '', /names no question for github\.com\/o\/gamma/, `${order} ${cmd}`);
+        }
+      } else assert.equal(run('git push -u origin feat/a', alpha), null, String(order));
+    }
+  }
+});
+
+test('#456 box 3: a repo whose own question was refused blocks, while its sibling ships', () => {
+  const { h, stateFile } = pushGateTmp();
+  const alpha = namedRepo(h, 'alpha', 'feat/a');
+  const beta = namedRepo(h, 'beta', 'feat/b');
+  const t = transcriptOf(h, answeredAll({ 'alpha: push, PR and merge?': 'Ship it', 'beta: push, PR and merge?': 'No — hold it' }));
+  const run = (cmd, cwd) => pushGateReason(cmd, cwd, t, stateFile, undefined, null, { prHead });
+  assert.equal(run('git push -u origin feat/a', alpha), null);
+  assert.match(run('git push -u origin feat/b', beta) || '', /needs explicit user approval/);
+});
+
+test('#456 box 3: a multi-question prompt that labels no repo keeps one binding for the whole answer', () => {
+  const run = shipGate(shipRepo(), [answeredAll({ 'Commit the fix?': 'Yes, commit', 'Push and open a PR?': 'Push + PR' })]);
+  assert.equal(run('git push origin feat/x'), null);
+  assert.equal(run('gh pr create --fill'), null);
+  assert.match(run('git push origin feat/other') || '', /covers github\.com\/o\/r#feat\/x/);
+});
+
+test('#456 box 3: a repo named mid-question binds per repo; named as owner/repo too', () => {
+  const { h, stateFile } = pushGateTmp();
+  const alpha = namedRepo(h, 'alpha', 'feat/a');
+  const beta = namedRepo(h, 'beta', 'feat/b');
+  const t = transcriptOf(h, answeredAll({ 'Push and merge o/alpha feat/a?': 'Push + merge', 'And beta?': 'Push it too' }));
+  const run = (cmd, cwd) => pushGateReason(cmd, cwd, t, stateFile, undefined, null, { prHead });
+  assert.equal(run('git push origin feat/a', alpha), null);
+  assert.equal(run('git push origin feat/b', beta), null);
+});
+
+test('#456 piped JSON through the real hook: each shape', () => {
+  const ONE = answeredAll({ 'Push, PR and merge?': 'Ship it — push + PR + merge' });
+  // S1: a non-canonical first push, then a CI-fix push.
+  let h = tmpHome();
+  let r = namedRepo(h, 'r', 'feat/x');
+  let hook = pipedShip(h, ONE);
+  assert.equal(hook(`cd ${r} && git add a.txt && git commit -q -m m && git push -u origin feat/x`, h, 't1').status, 0);
+  assert.equal(hook('git push origin feat/x', r, 't2').status, 0, 'S1');
+  // S3 and S4.
+  h = tmpHome();
+  r = namedRepo(h, 'r', 'feat/x');
+  hook = pipedShip(h, ONE);
+  assert.equal(hook('git push -u origin feat/x && git push origin feat/x --force-with-lease', r, 't1').status, 0, 'S3');
+  assert.equal(hook('git push -u origin feat/x && gh pr create --fill', r, 't2').status, 0, 'S4');
+  const twoBranches = hook('git push origin feat/x && git push origin feat/other', r, 't3');
+  assert.equal(twoBranches.status, 2, "S3' two branches");
+  assert.match(twoBranches.stderr, /holds 2 gated verbs/);
+  // S2: a merge retried after a first try that did not error stays spent.
+  h = tmpHome();
+  r = namedRepo(h, 'r', 'feat/x');
+  hook = pipedShip(h, ONE, { type: 'user', uuid: 'u-t1', message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: 'x' }] } });
+  assert.equal(hook('gh pr checks feat/x --watch && gh pr merge feat/x --squash --delete-branch', r, 't1').status, 0);
+  const retry = hook('gh pr merge feat/x --squash --delete-branch', r, 't2');
+  assert.equal(retry.status, 2, 'S2b');
+  assert.match(retry.stderr, /gh pr merge already spent/);
+  // Box 3: per-repo answers, and S2c (a second repo's merge after a non-canonical first merge).
+  h = tmpHome();
+  const a = namedRepo(h, 'alpha', 'feat/x');
+  const b = namedRepo(h, 'beta', 'feat/y');
+  const g = namedRepo(h, 'gamma', 'feat/z');
+  hook = pipedShip(h, answeredAll({ 'alpha: push, PR and merge?': 'Ship it', 'beta: push, PR and merge?': 'Ship it' }));
+  assert.equal(hook(`cd ${a} && gh pr merge feat/x --squash && git pull`, h, 't1').status, 0);
+  assert.equal(hook('git push -u origin feat/y', b, 't2').status, 0, 'box 3 beta push');
+  assert.equal(hook('gh pr merge feat/y --squash', b, 't3').status, 0, 'S2c beta merge');
+  const third = hook('git push -u origin feat/z', g, 't4');
+  assert.equal(third.status, 2, 'box 3 gamma');
+  assert.match(third.stderr, /names no question for github\.com\/o\/gamma/);
 });

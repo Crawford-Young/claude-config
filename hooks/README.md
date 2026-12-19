@@ -137,8 +137,22 @@ fixed false verdict; change them only with a test:
   neither). After that, every gated call under it must be a lone canonical
   command for that same target; anything else blocks with "Nothing was
   spent". If its first gated call is anything else, it stays one-shot as
-  before #305: `push`, `pr create` and `pr merge` once each. A command with
-  more than one gated verb is blocked unspent either way. Canonical means
+  before #305: `push`, `pr create` and `pr merge` once each, each one-shot
+  call pinning the target its gated call reads as if run alone (#456). The
+  first canonical call for that pinned target then binds it (a one-shot PR
+  create carries over; a one-shot merge that stands never binds, and such a
+  binding is never released), so a CI-fix push after `cd … && git commit …
+  && git push …` passes. A command with more than one gated verb passes only
+  as a canonical chain (#456): CALLs joined by `&&` (PowerShell: or `;`),
+  each read live before any runs, all shipping one target, a create and a
+  merge at most once, a merge last (`git push -u origin b && gh pr create
+  …`); any other is blocked unspent. One AskUserQuestion with a question per
+  repo approves each repo on its own (#456): in a multi-question answer, a
+  call takes the answers whose questions name its repo (the name as a whole
+  word) and binds under its own `<uuid>#<host/owner/repo>` key; when no
+  question names it but two or more lead with a lowercase repo label
+  (`claude-config: push, PR and merge?`), it blocks; with no repo named, the
+  answer binds once as before. Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the
   cd), read by its own strict tokenizer: plain words, `'…'`, and `"…"` with
