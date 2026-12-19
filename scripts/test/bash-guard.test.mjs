@@ -943,7 +943,6 @@ test('#382 review: a failed cd whose || branch ends the shell, or that heads an 
     `cd ${nope} || exit 1; git add -A`,
     `cd ${nope} || exit\ngit add -A`,
     `cd ${nope} || { echo no; exit 1; }; git add -A`,
-    `cd ${nope} || return; git add -A`,
     `if cd ${nope}; then git add -A; fi`,
     `while cd ${nope}; do git add -A; done`,
   ]) {
@@ -952,6 +951,8 @@ test('#382 review: a failed cd whose || branch ends the shell, or that heads an 
   for (const c of [
     `cd ${nope} || (exit 1); git add -A`, // a subshell's exit ends only the subshell
     `cd ${nope} || echo no; git add -A`,
+    `cd ${nope} || return; git add -A`, // return doesn't end a bash -c shell
+    `f() { cd ${nope} || return; }; f; git add -A`,
     `if cd ${nope}; then echo; fi; git add -A`,
     `if ! cd ${nope}; then git add -A; fi`,
     `if cd ${nope}; then echo; else git add -A; fi`,

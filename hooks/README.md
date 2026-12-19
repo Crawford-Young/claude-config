@@ -82,7 +82,7 @@ fixed false verdict; change them only with a test:
   dirs, so `cd <worktree>/typo; git add -A` from a main checkout is rule 1 and
   `cd /typo; git commit` from the claude-config main checkout is rule 6, while
   `cd /typo && git commit` is neither (#382); nor is a call past `cd X || exit 1`
-  (an `||` branch ending in `exit`/`return`, alone or in `{ … }`) or inside
+  (an `||` branch ending in `exit`, alone or in `{ … }`) or inside
   `if cd X; then … fi` / `while cd X; do … done` (both dirs from the
   else/elif/fi/done on). A dir an earlier `mkdir`/`md`, `git worktree add` or
   `git clone <url> <dir>` in the line names, or an ancestor of one, counts as
