@@ -179,11 +179,14 @@ fixed false verdict; change them only with a test:
   of indent, a backtick opener's info string holds no backtick, and a
   closer is the opener's character only, at least as many, then only
   spaces or tabs), and inside or outside a `<details …>` … `</details>` block
-  (nesting counts), so a box moved into a fence or a `<details>` block is
+  (nesting counts; a tag split across lines, `<details` / `open>`, counts
+  on its first line, #438), so a box moved into a fence or a `<details>` block is
   lost (#430). HTML comments fail closed (#430): the guard does not read
   what a comment hides. A line of the new body holding a `<!--` outside a
-  fence and outside an inline code span (a backtick run to the next equal
-  run on its line; a four-space indent is no code block here) must be one
+  fence and outside an inline code span (a backtick run to the next run of
+  the same length on its line, a backslash-escaped backtick opening none,
+  as GitHub reads it, #438; a span GitHub carries across a line break is
+  not read; a four-space indent is no code block here) must be one
   matched to a live line, wherever any `-->` sits; else the edit blocks,
   naming that line, with a rewrite's approval as the remedy. Openers the
   live body already holds, kept in order, pass; a `-->` alone is not
@@ -194,7 +197,8 @@ fixed false verdict; change them only with a test:
   `-R host/owner/repo`/URL naming the host, a `--body-file` unless the
   edit runs once (the other steps bar `cd`/`pushd` and a trailing redirect,
   `tail`, `head` or `jq` stage that redirects no output to a file — an fd
-  dup such as `2>&1`, or `>/dev/null`, may stay — are later top-level pipelines, with no loop, function or
+  dup such as `2>&1` or `2>& 1`, or `>/dev/null`, `/dev/stdout` or
+  `/dev/stderr`, may stay — are later top-level pipelines, with no loop, function or
   background `&` that could rerun it; an earlier step may write the file), and
   an unreadable target. A `"$(cat <<'EOF' … EOF\n)"` heredoc body is read as its text; an
   unquoted `#…` word starts a shell comment and ends the call's words; a
@@ -205,13 +209,19 @@ fixed false verdict; change them only with a test:
   (#419): a REST `repos/<owner>/<repo>/issues/<N>` or `repositories/<id>/issues/<N>`
   endpoint (no further segment) with a `body=` field (`-f`/`-F`/`--field`/`--raw-field`) or
   `--input` and a method other than GET, or a graphql query naming
-  `updateIssue` with `body` in a field key or anywhere but that field's
+  `updateIssue` with `body` in a field key (or a key the shell expands,
+  `-F "i[$K]=x"`) or anywhere but that field's
   selection set (cut only where its argument list is read to the end:
   strings, block strings and `#` comments skipped; a variable default
   counts), sent to
-  any endpoint ending in a `graphql` segment (a trailing `/`, a `?query`, no
-  scheme, `/api/v3/graphql`); a graphql query it can't read (a variable, an
-  unreadable `-F query=@file`, `--input`) counts. `-f`/`--raw-field`
+  any endpoint ending in a `graphql` segment, any case (a trailing `/`, a `?query`, no
+  scheme, `/api/v3/graphql`, `GRAPHQL`); a graphql query it can't read (a variable, an
+  unreadable `-F query=@file`, `--input`) counts. An endpoint the shell
+  expands (`gh api "$EP"`, `repos/$REPO/issues/$N`) is read with each
+  expansion standing for a number, an owner, a repo, a path to one, a host
+  or a whole endpoint (#438): a write it could make an issue endpoint
+  blocks as uncheckable, and one it could make `graphql` is read as a
+  graphql call. `-f`/`--raw-field`
   `query=@file` is the literal text `@file`, no file read. The reason points
   at `gh issue edit <N> --body-file <file>`, which rule 13 checks. A
   rewrite needs the push gate's approval mechanism with its own wording: an

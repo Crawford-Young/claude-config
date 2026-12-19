@@ -44,7 +44,8 @@ export function bodyChange(live, next) {
 /** Each line as `{ text, code, details, opener }`: `code` inside a fenced
  *  code block (``` or ~~~, its fence lines included); `details` inside a
  *  `<details …>` … `</details>` region outside fences (nesting counts, a line
- *  opening or closing one included); `opener` when it holds a `<!--` outside
+ *  opening or closing one included; a tag split across lines counts on its
+ *  first, #438); `opener` when it holds a `<!--` outside
  *  a fence. A `<details>` or `<!--` inside an inline code span counts for
  *  neither. Fences read as GitHub's: an opener has at most 3 spaces of
  *  indent (no tab), and a backtick opener's info string holds no backtick (a
@@ -63,7 +64,8 @@ function tagged(lines) {
     }
     const markup = outsideSpans(text);
     let details = depth > 0;
-    for (const tag of markup.matchAll(/<(\/?)details(?=[\s/>])[^>]*>/gi)) {
+    // A tag may end on a later line (`<details` / `open>`): its name opens or closes the region.
+    for (const tag of markup.matchAll(/<(\/?)details(?=[\s/>]|$)/gi)) {
       if (!tag[1]) details = true;
       depth = Math.max(0, depth + (tag[1] ? -1 : 1));
     }
@@ -71,17 +73,23 @@ function tagged(lines) {
   });
 }
 
-/** `text` with each inline code span (a backtick run to the next equal run on
- *  the line) cut to a space: what is left is read as markup. */
+/** `text` with each inline code span cut to a space: what is left is read as
+ *  markup. As GitHub reads one (#438): a backtick run opens a span closed by
+ *  the next run of the same length on the line, else it is literal; a
+ *  backslash-escaped backtick opens nothing (inside a span a backslash is
+ *  literal). A span GitHub carries across a line break is not read. */
 function outsideSpans(text) {
+  const runs = [...text.matchAll(/`+/g)].map((m) => ({ start: m.index, len: m[0].length }));
   let out = '';
   let at = 0;
-  for (const run of text.matchAll(/`+/g)) {
-    if (run.index < at) continue;
-    const close = text.indexOf(run[0], run.index + run[0].length);
-    if (close < 0) continue;
-    out += `${text.slice(at, run.index)} `;
-    at = close + run[0].length;
+  for (let r = 0; r < runs.length; r++) {
+    let { start, len } = runs[r];
+    if (start < at) continue;
+    if (/(?:^|[^\\])(?:\\\\)*\\$/.test(text.slice(at, start))) [start, len] = [start + 1, len - 1];
+    const close = runs.findIndex((o, k) => k > r && o.len === len);
+    if (!len || close < 0) continue;
+    out += `${text.slice(at, start)} `;
+    at = runs[close].start + len;
   }
   return out + text.slice(at);
 }
@@ -216,8 +224,25 @@ const API_SHORT = /^(-[XfFHqtp])(.+)$/s;
 // A REST endpoint naming one issue, no further segment: owner, repo and number
 // may each be literal, a `{owner}`/`{repo}` placeholder or a `$var`.
 const ISSUE_ENDPOINT = /^(?:https?:\/\/[^/\s]+(?:\/api\/v3)?)?\/?(?:repos\/[^/\s]+\/[^/\s]+|repositories\/[^/\s]+)\/issues\/([^/?#\s]+)\/?(?:[?#].*)?$/s;
+// Any endpoint ending in a graphql segment, any case (a trailing slash, query
+// string, no scheme, /api/v3): over-matching only adds checks.
+const GRAPHQL = /(?:^|\/)graphql\/?(?:[?#].*)?$/i;
 // A field key that is, or may be, `body`.
 const BODY_KEY = /^body$|[$`]/;
+// What an endpoint's expansion may hold: a number, an owner, a repo, a path to
+// one, a whole issue or graphql endpoint, a host. More than three expansions
+// stand for the whole endpoint.
+const STAND_INS = ['5', 'o', 'o/r', 'repos/o/r', 'https://api.github.com/repos/o/r', 'repos/o/r/issues/5', 'https://api.github.com', 'graphql'];
+const EXPANSION = /\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\$[@*#?!$-]|`[^`]*`/g;
+
+/** Endpoint `word` (an expanding one, as written) with its expansions replaced
+ *  by every combination of STAND_INS; the stand-ins alone when the guard can't
+ *  split it into literal text and expansions. */
+function endpointValues(word) {
+  const parts = word.split(EXPANSION);
+  if (parts.length > 4 || parts.some((p) => /[$`]/.test(p))) return STAND_INS;
+  return parts.slice(1).reduce((all, part) => all.flatMap((pre) => STAND_INS.map((s) => pre + s + part)), [parts[0]]);
+}
 
 /** A `gh api` call that may write an issue body, read from its args (`args`,
  *  unquoted, after `gh`) and `raw` (as bodyEdit): null unless it is one.
@@ -225,11 +250,15 @@ const BODY_KEY = /^body$|[$`]/;
  *  field (`-f`/`-F`/`--field`/`--raw-field` `body=…`) or `--input`, with a
  *  method other than GET. `{ queries, keys }` for a graphql call: each query
  *  field's value as `{ text }`, `{ file }` (`-F query=@file`; `-f` sends the text as is) or `{ why }` when
- *  it can't be read, and the call's other field keys. */
+ *  it can't be read, and the call's other field keys. An endpoint the shell
+ *  expands is read as each value endpointValues gives it: `{ why }` when one
+ *  is an issue endpoint and the call is such a write, else a graphql call
+ *  when one is graphql (#438). */
 export function apiCall(args, raw, tool = null) {
   const at = args.findIndex((a) => !a.startsWith('-'));
   if (args[at] !== 'api') return null;
   let endpoint = null;
+  let endpointAt = -1;
   let method = null;
   let input = false;
   const fields = []; // { key, i, prefix }: field word `i`, its key=value past `prefix` characters
@@ -247,7 +276,7 @@ export function apiCall(args, raw, tool = null) {
     else if (API_VALUE.has(a)) [flag, i] = [a, i + 1];
     else if (short && !a.startsWith('--')) [flag, prefix] = [short[1], 2];
     else {
-      if (!a.startsWith('-') && endpoint === null) endpoint = a;
+      if (!a.startsWith('-') && endpoint === null) [endpoint, endpointAt] = [a, i];
       continue;
     }
     if (flag === '--input') input = true;
@@ -256,10 +285,16 @@ export function apiCall(args, raw, tool = null) {
     if (flag === '-X' || flag === '--method') method = v;
     else if (API_FIELD.has(flag)) fields.push({ key: v.split('=')[0], i, prefix, typed: flag === '-F' || flag === '--field' });
   }
+  const write = (input || fields.some((f) => BODY_KEY.test(f.key))) && !/^get$/i.test(method ?? '');
   const rest = ISSUE_ENDPOINT.exec(endpoint ?? '');
-  if (rest) return (input || fields.some((f) => BODY_KEY.test(f.key))) && !/^get$/i.test(method ?? '') ? { n: rest[1] } : null;
-  // Any endpoint ending in a graphql segment (a trailing slash, query string, no scheme, /api/v3): over-matching only adds checks.
-  if (!/(?:^|\/)graphql\/?(?:[?#].*)?$/.test(endpoint ?? '')) return null;
+  if (rest) return write ? { n: rest[1] } : null;
+  if (!GRAPHQL.test(endpoint ?? '')) {
+    // An endpoint the shell expands (#438): read as each value its expansions may plausibly hold.
+    const expands = raw === null ? EXPANDS.test(endpoint ?? '') : endpointAt >= 0 && literal(raw[endpointAt] ?? '', tool) === null;
+    const values = expands ? endpointValues(endpoint) : [];
+    if (write && values.some((v) => ISSUE_ENDPOINT.test(v))) return { why: "its endpoint holds a shell substitution or variable, which the guard can't read" };
+    if (!values.some((v) => GRAPHQL.test(v))) return null;
+  }
   const queries = fields
     .filter((f) => f.key === 'query')
     .map(({ i, prefix, typed }) => {
@@ -276,13 +311,14 @@ export function apiCall(args, raw, tool = null) {
 }
 
 /** A graphql query that may write an issue body: it names `updateIssue`, and
- *  `body` is in a field key (`-F input[body]=…`) or anywhere in the query but
- *  an `updateIssue(…)` field's selection set, which the guard cuts only where
- *  it reads that field's argument list to its end (strings, block strings and
- *  `#` comments skipped). Fails closed: what it can't read is kept. */
+ *  `body` is in a field key (`-F input[body]=…`, or a key the shell expands,
+ *  #438) or anywhere in the query but an `updateIssue(…)` field's selection
+ *  set, which the guard cuts only where it reads that field's argument list
+ *  to its end (strings, block strings and `#` comments skipped). Fails
+ *  closed: what it can't read is kept. */
 export function gqlBodyWrite(query, keys = []) {
   if (!/\bupdateIssue\b/.test(query)) return false;
-  if (keys.some((k) => /\bbody\b/.test(k))) return true;
+  if (keys.some((k) => /\bbody\b|[$`]/.test(k))) return true;
   let kept = '';
   let from = 0;
   for (let i = 0; i < query.length; ) {
