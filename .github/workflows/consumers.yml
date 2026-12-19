@@ -1,0 +1,34 @@
+name: Vendored-file consumers
+
+# strate vendors prices.json and checks audit.mjs parity, but its jobs run only on its own PRs,
+# so a change here broke it silently for 5 days (#281). This names every repo in
+# harness-map.json's consumers whose files a PR or main push changed, as a ::warning with the
+# action (a re-vendor issue in that repo). A hit only warns, and nothing here files the issue.
+# A base it cannot fetch or diff fails the job, since silence would read as "no consumer".
+# Its own workflow, not a ci.yml step: ci.yml's run steps must equal qa.mjs's gates (#395).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  consumers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Name consumers of changed vendored files
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "No base commit to diff against; skipping."
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$BASE"
+          node scripts/harness-map.mjs consumers --base "$BASE"
