@@ -27,10 +27,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import net from 'node:net';
-import { die, git, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
+import { cleanHead, die, git, isBunRepo, isMain, log, parseArgs, qaStampFile, readIfExists, resolveRepo } from './lib.mjs';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -66,17 +67,27 @@ async function main() {
   const h = lock.holder;
   const waitLine = `qa-lock: waited ${(lock.waitedMs / 1000).toFixed(1)} s${h ? ` for pid ${h.pid}, repo ${h.repo}, session ${h.session}` : ''}\n`;
 
+  // The verdict run (#386): a full run, no --gate or --changed, stamps HEAD when the tree is clean.
+  const verdictRun = !args.gate && !args.changed;
+  const before = verdictRun ? cleanHead(repo) : null;
+  const runs = [...wanted];
+  const testGate = verdictRun && wanted.find((g) => g.name === 'test');
+  if (testGate) runs.push(shiftedGate(testGate));
+
   let failed = 0;
-  for (const g of wanted) {
+  const results = [];
+  for (const g of runs) {
     if (g.name === 'e2e') await warnIfPortBusy();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logFile = join(logDir, `${basename(repo)}-${stamp}-${g.name}.log`);
-    const r = spawnSync(g.cmd, { cwd: repo, shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const env = g.nodeOptions ? { ...process.env, NODE_OPTIONS: g.nodeOptions } : process.env;
+    const r = spawnSync(g.cmd, { cwd: repo, shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env });
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     writeFileSync(logFile, waitLine + out);
     const code = r.status ?? -1;
-    log(`EXIT:${code} ${g.name} (${g.cmd})`);
+    log(`EXIT:${code} ${g.name} (${g.cmd}${g.nodeOptions ? ', node clock +365 d' : ''})`);
     const verdict = gateVerdict(g, code, out);
+    results.push({ name: g.name, code, ok: verdict.ok });
     if (!verdict.ok) {
       failed++;
       if (verdict.reason) log(`  ${verdict.reason}`);
@@ -88,8 +99,40 @@ async function main() {
       for (const l of coverageLines(out)) log(`  ${l}`);
     }
   }
+  log(`qa-stamp: ${verdictRun ? writeStamp(repo, before, failed === 0, results) : `none (${args.gate ? '--gate' : '--changed'} runs a subset; only the full run is a verdict)`}`);
   await lock.release();
   process.exit(failed === 0 ? 0 : 1);
+}
+
+// ---- verdict stamp and clock shift (#386) ------------------------------------------------
+
+const CLOCK_SHIFT = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'clock-shift.mjs')).href;
+
+/** The test gate again, under NODE_OPTIONS that preload clock-shift.mjs (node a year ahead). */
+export function shiftedGate(gate, nodeOptions = process.env.NODE_OPTIONS) {
+  const prev = (nodeOptions || '').trim();
+  const opt = `--import=${CLOCK_SHIFT}`;
+  return { ...gate, name: `${gate.name}+365d`, nodeOptions: prev.includes(opt) ? prev : `${prev} ${opt}`.trim() };
+}
+
+/** Stamp the verdict for `before`'s HEAD when the tree is clean and unchanged since the
+ *  run began; → the console line's tail: `PASS <sha>`, `FAIL <sha>` or `none (<why>)`. */
+function writeStamp(repo, before, pass, gates) {
+  if (before.why) return `none (${before.why})`;
+  const after = cleanHead(repo);
+  if (after.sha !== before.sha) return `none (HEAD or the tree changed during the run: ${after.why ?? `now ${after.sha}`})`;
+  const file = qaStampFile(repo, before.sha);
+  if (!file) return 'none (the git common dir could not be read)';
+  const verdict = pass ? 'PASS' : 'FAIL';
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ sha: before.sha, verdict, at: new Date().toISOString(), gates })}\n`);
+    renameSync(tmp, file);
+  } catch (e) {
+    return `none (could not write ${file}: ${e.message})`;
+  }
+  return `${verdict} ${before.sha}`;
 }
 
 /** A coverage summary line: istanbul's text-summary (`Statements   : 95.2% ( 100/105 )`) or its

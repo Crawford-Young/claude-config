@@ -2,15 +2,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isolatedEnv, spawnHarness, tempDir } from './_spawn.mjs';
 import { acquireSuiteLock, discoverGates, failLines, gateVerdict, holderState, lockDir, procStart, releaseOnExit, takeOver } from '../qa.mjs';
 
 const qaScript = join(dirname(fileURLToPath(import.meta.url)), '..', 'qa.mjs');
+const clockShift = join(dirname(qaScript), 'clock-shift.mjs');
 
 function repo(files) {
   const r = tempDir('qa-');
@@ -493,4 +494,122 @@ test('waitedMs excludes the run\'s own start-time read (#393)', async () => {
   const lock = await acquireSuiteLock({ dir, repo: 'C:/r', session: 's', log: () => {}, startOf: slow });
   assert.ok(lock.waitedMs < 150, String(lock.waitedMs));
   await lock.release();
+});
+
+// ---- verdict stamp and clock shift (#386) ---------------------------------------------
+
+/** A git repo committed with `files`, on main: → its dir. */
+function gitRepo(files) {
+  const r = repo(files);
+  const g = (...a) => execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' }).trim();
+  g('init', '-q', '-b', 'main');
+  g('add', '-A');
+  g('commit', '-q', '-m', 'root');
+  return r;
+}
+const headOf = (r) => execFileSync('git', ['-C', r, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+const commonDirOf = (r) => resolve(r, execFileSync('git', ['-C', r, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
+const stampOf = (r, sha = headOf(r)) => {
+  const f = join(commonDirOf(r), 'qa-stamps', `${sha}.json`);
+  return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null;
+};
+/** qa.mjs on `r` with a private lock, no inherited NODE_OPTIONS (the suite may itself run shifted)
+ *  and no NODE_TEST_CONTEXT (it would turn a nested `node --test` into a silent subtest stream). */
+const QA_ENV = () => ({ CLAUDE_QA_LOCK_DIR: join(tempDir('qa-lock-'), 'lock'), NODE_OPTIONS: '', NODE_TEST_CONTEXT: undefined });
+const qaRun = (r, ...args) => spawnHarness(qaScript, [r, ...args], { env: QA_ENV(), timeout: 120_000 });
+const GATE = (code) => `process.exit(${code});\n`;
+// The real clock: the shift preload leaves performance alone.
+const realNow = () => performance.timeOrigin + performance.now();
+
+test('CLI #386: a full run on a clean tree stamps PASS keyed by HEAD in the git common dir', () => {
+  const r = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0) });
+  const run = qaRun(r);
+  assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
+  const s = stampOf(r);
+  assert.equal(s?.verdict, 'PASS', `${run.stdout}${run.stderr}`);
+  assert.equal(s.sha, headOf(r));
+  assert.match(`${run.stdout}${run.stderr}`, new RegExp(`qa-stamp: PASS ${headOf(r)}`));
+});
+
+test('CLI #386: a red gate stamps FAIL; a later green run of the same HEAD restamps PASS', () => {
+  const r = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(1) });
+  assert.equal(qaRun(r).status, 1);
+  assert.equal(stampOf(r)?.verdict, 'FAIL');
+  // Same commit, a gate that now passes (an ignored env file it reads): the newest verdict wins.
+  const fixed = gitRepo({ 'scripts/verify-frontmatter.mjs': `process.exit(process.env.QA_GREEN ? 0 : 1);\n` });
+  const env = QA_ENV();
+  assert.equal(spawnHarness(qaScript, [fixed], { env }).status, 1);
+  assert.equal(stampOf(fixed)?.verdict, 'FAIL');
+  assert.equal(spawnHarness(qaScript, [fixed], { env: { ...env, QA_GREEN: '1' } }).status, 0);
+  assert.equal(stampOf(fixed)?.verdict, 'PASS');
+});
+
+test('CLI #386: a dirty tree, an untracked file, a --gate subset and a non-git dir get no stamp', () => {
+  const dirty = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0), 'a.txt': 'a' });
+  writeFileSync(join(dirty, 'a.txt'), 'b');
+  const d = qaRun(dirty);
+  assert.equal(d.status, 0);
+  assert.equal(stampOf(dirty), null);
+  assert.match(`${d.stdout}${d.stderr}`, /qa-stamp: none \(the tree is not clean/);
+  const untracked = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0) });
+  writeFileSync(join(untracked, 'new.txt'), 'x');
+  assert.equal(qaRun(untracked).status, 0);
+  assert.equal(stampOf(untracked), null);
+  const subset = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0), 'scripts/harness-map.mjs': GATE(0) });
+  const s = qaRun(subset, '--gate', 'frontmatter');
+  assert.equal(s.status, 0);
+  assert.equal(stampOf(subset), null);
+  assert.match(`${s.stdout}${s.stderr}`, /qa-stamp: none \(--gate/);
+  const plain = qaRun(repo({ '.git': '', 'scripts/verify-frontmatter.mjs': GATE(0) }));
+  assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}`);
+  assert.match(`${plain.stdout}${plain.stderr}`, /qa-stamp: none \(not a git checkout/);
+});
+
+test('CLI #386: a run in a linked worktree stamps into the shared common dir', () => {
+  const r = gitRepo({ 'scripts/verify-frontmatter.mjs': GATE(0) });
+  const wt = join(tempDir('qa-wt-'), 'wt');
+  execFileSync('git', ['-C', r, 'worktree', 'add', '-q', '-b', 'feat/x', wt]);
+  assert.equal(qaRun(wt).status, 0);
+  assert.equal(commonDirOf(wt), commonDirOf(r));
+  assert.equal(stampOf(r, headOf(wt))?.verdict, 'PASS');
+});
+
+test('#386: the clock-shift preload moves now by +365 days and leaves explicit dates alone', () => {
+  const code = `const fs = require('node:fs');
+    const real = performance.timeOrigin + performance.now();
+    const days = (t) => Math.round((t - real) / 864e5);
+    console.log(JSON.stringify({
+      now: days(Date.now()), ctor: days(new Date().getTime()), call: days(Date.parse(Date())),
+      fixed: new Date(0).getTime(), utc: Date.UTC(2000, 0, 1), parse: Date.parse('2000-01-01T00:00:00Z'),
+      inst: new Date() instanceof Date, statInst: fs.statSync('.').mtime instanceof Date,
+      sub: (class D extends Date {}).prototype instanceof Date && new (class D extends Date {})(5).getTime(),
+    }));`;
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(clockShift).href, '-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { now: 365, ctor: 365, call: 365, fixed: 0, utc: 946684800000, parse: 946684800000, inst: true, statInst: true, sub: 5 });
+});
+
+test('#386: the verdict run repeats the test gate with the node clock shifted +365 days; a hard-coded date fails it', () => {
+  // A token that expires 30 days from today, written into the test as a literal: green now, red in a year.
+  const expires = new Date(realNow() + 30 * 864e5).toISOString().slice(0, 10);
+  const dated = `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('token still valid', () => assert.ok(Date.now() < Date.parse('${expires}')));\n`;
+  const r = gitRepo({ 'scripts/test/dated.test.mjs': dated });
+  const run = qaRun(r);
+  const out = `${run.stdout}${run.stderr}`;
+  assert.equal(run.status, 1, out);
+  assert.match(out, /^EXIT:0 test \(/m, 'the plain run is green');
+  assert.match(out, /^EXIT:1 test\+365d \(/m, 'the shifted run is red');
+  assert.equal(stampOf(r)?.verdict, 'FAIL');
+  // A date-free test is green both ways.
+  const plain = gitRepo({ 'scripts/test/ok.test.mjs': `import test from 'node:test';\ntest('ok', () => {});\n` });
+  const ok = qaRun(plain);
+  assert.equal(ok.status, 0, `${ok.stdout}${ok.stderr}`);
+  assert.match(`${ok.stdout}${ok.stderr}`, /^EXIT:0 test\+365d \(/m);
+  assert.equal(stampOf(plain)?.verdict, 'PASS');
+});
+
+test('#386: a --gate run never repeats the test gate shifted', () => {
+  const r = gitRepo({ 'scripts/test/ok.test.mjs': `import test from 'node:test';\ntest('ok', () => {});\n` });
+  const out = (x) => `${x.stdout}${x.stderr}`;
+  assert.doesNotMatch(out(qaRun(r, '--gate', 'test')), /test\+365d/);
 });

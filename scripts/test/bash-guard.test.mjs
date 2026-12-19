@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { execHarness, spawnHarness, tempDir, withoutUserGitConfig } from './_spawn.mjs';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ import {
   isApproving,
   pushGateReason,
   canonicalShip,
+  shipReadyReason,
   gitConfig,
   substitutions,
   branchRules,
@@ -3216,4 +3217,221 @@ test('#456 review: a remote with `..` or extra segments matches no label', () =>
   execFileSync('git', ['-C', gamma, 'remote', 'set-url', 'origin', 'https://github.com/o/alpha/../gamma.git']);
   const t = transcriptOf(h, answeredAll({ 'o/alpha: push, PR and merge?': 'Ship it' }));
   assert.match(pushGateReason('git push -u origin feat/c', gamma, t, stateFile, undefined, null, { prHead }) || '', /names no question/);
+});
+
+// --- #386: a PR opens only on a qa-verified head and merges only on fresh checks ----
+
+const MIN = 60_000;
+const NOW = Date.parse('2026-12-19T12:00:00Z');
+const at = (minsAgo) => new Date(NOW - minsAgo * MIN).toISOString();
+const headSha = (dir) => execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+/** Write the qa.mjs verdict `verdict` for `sha` where qa.mjs writes it: <common dir>/qa-stamps/<sha>.json. */
+function stampQa(dir, verdict = 'PASS', sha = headSha(dir)) {
+  const common = resolve(dir, execFileSync('git', ['-C', dir, 'rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
+  mkdirSync(join(common, 'qa-stamps'), { recursive: true });
+  writeFileSync(join(common, 'qa-stamps', `${sha}.json`), JSON.stringify({ sha, verdict, at: new Date(NOW).toISOString(), gates: [] }));
+}
+/** gh api answers for PR 12 (feat/x, head `sha`): fresh green checks, level with main. `over` replaces or (null) drops a path. */
+function prApi(sha, over = {}) {
+  const map = {
+    'repos/o/r/git/ref/heads/feat/x': { ref: 'refs/heads/feat/x', object: { sha, type: 'commit' } },
+    'repos/o/r/pulls/12': { number: 12, state: 'open', head: { ref: 'feat/x', sha }, base: { ref: 'main' } },
+    'repos/o/r/pulls?head=o%3Afeat%2Fx&state=open': [{ number: 12, head: { ref: 'feat/x', sha }, base: { ref: 'main' } }],
+    [`repos/o/r/commits/${sha}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'checks', status: 'completed', conclusion: 'success', started_at: at(15), completed_at: at(10) }] },
+    [`repos/o/r/compare/main...${sha}`]: { status: 'ahead', ahead_by: 1, behind_by: 0 },
+  };
+  for (const [k, v] of Object.entries(over)) {
+    if (v === null) delete map[k];
+    else map[k] = v;
+  }
+  return map;
+}
+/** Readiness deps over an api map; every read is logged in `reads`. */
+function readyDeps(map, reads = []) {
+  return {
+    prHead,
+    now: () => NOW,
+    ghApi: (host, path) => {
+      reads.push(`${host} ${path}`);
+      return path in map ? structuredClone(map[path]) : null;
+    },
+  };
+}
+const noReads = { prHead, now: () => NOW, ghApi: (h, p) => assert.fail(`read ${p}`) };
+const SHA_R = 'a'.repeat(40);
+
+test('#386: gh pr create passes on a head with a qa PASS stamp and blocks without one', () => {
+  const dir = shipRepo();
+  const sha = headSha(dir);
+  const deps = readyDeps(prApi(sha));
+  const none = shipReadyReason('gh pr create --fill', dir, null, deps);
+  assert.match(none || '', /no qa\.mjs PASS stamp/);
+  assert.match(none, new RegExp(sha.slice(0, 12)));
+  assert.match(none, /Nothing was spent/);
+  stampQa(dir, 'FAIL');
+  assert.match(shipReadyReason('gh pr create --fill', dir, null, deps) || '', /qa\.mjs verdict is FAIL/);
+  stampQa(dir, 'PASS');
+  assert.equal(shipReadyReason('gh pr create --fill', dir, null, deps), null);
+  assert.equal(shipReadyReason("gh pr create --title 'a b' --head feat/x -R o/r", dir, null, deps), null);
+});
+
+test('#386: a lone gh pr create checks the remote branch head, not the local one', () => {
+  const dir = shipRepo();
+  stampQa(dir);
+  const reason = shipReadyReason('gh pr create --fill', dir, null, readyDeps(prApi(SHA_R)));
+  assert.match(reason || '', /no qa\.mjs PASS stamp/, 'the pushed head is an unverified commit');
+  assert.match(reason, /aaaaaaaaaaaa/);
+  const unread = shipReadyReason('gh pr create --fill', dir, null, readyDeps(prApi(headSha(dir), { 'repos/o/r/git/ref/heads/feat/x': null })));
+  assert.match(unread || '', /could not read/);
+  const bad = shipReadyReason('gh pr create --fill', dir, null, readyDeps(prApi(headSha(dir), { 'repos/o/r/git/ref/heads/feat/x': { object: { sha: 'zz', type: 'commit' } } })));
+  assert.match(bad || '', /could not read/);
+});
+
+test('#386: in `git push … && gh pr create`, the create checks the commit the push sends', () => {
+  const dir = shipRepo();
+  const chain = 'git push -u origin feat/x && gh pr create --fill';
+  assert.match(shipReadyReason(chain, dir, null, noReads) || '', /no qa\.mjs PASS stamp/);
+  stampQa(dir);
+  assert.equal(shipReadyReason(chain, dir, null, noReads), null);
+  const other = shipRepo();
+  const fwd = other.replaceAll('\\', '/');
+  assert.match(shipReadyReason(`git -C ${fwd} push -u origin feat/x && gh pr create --fill`, dir, null, noReads) || '', /no qa\.mjs PASS stamp/, 'the stamp is read where the push runs');
+  stampQa(other);
+  assert.equal(shipReadyReason(`git -C ${fwd} push -u origin feat/x && gh pr create --fill`, dir, null, noReads), null);
+});
+
+test('#386: a gh pr create the guard cannot read blocks, stamp or not (fail closed)', () => {
+  const dir = shipRepo();
+  stampQa(dir);
+  const deps = readyDeps(prApi(headSha(dir)));
+  for (const cmd of ['git status && gh pr create --fill', 'gh pr create --fill --head "$B"', 'bash -c "gh pr create --fill"']) {
+    const r = shipReadyReason(cmd, dir, null, deps);
+    assert.match(r || '', /can't read which commit/, cmd);
+  }
+  // -R from a dir with no checkout: no stamp can be read for it.
+  assert.match(shipReadyReason('gh pr create --head feat/x -R o/r', tempDir('nogit-'), null, deps) || '', /no qa\.mjs PASS stamp|no checkout/);
+});
+
+test('#386: gh pr merge passes on fresh green checks level with its base', () => {
+  const dir = shipRepo();
+  const reads = [];
+  assert.equal(shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R), reads)), null);
+  assert.deepEqual(reads, [
+    'github.com repos/o/r/pulls/12',
+    `github.com repos/o/r/commits/${SHA_R}/check-runs?per_page=100`,
+    `github.com repos/o/r/compare/main...${SHA_R}`,
+  ]);
+  assert.equal(shipReadyReason('gh pr merge feat/x --rebase', dir, null, readyDeps(prApi(SHA_R))), null, 'by branch: the open PR for it');
+  assert.equal(shipReadyReason('gh pr merge --auto --squash', dir, null, readyDeps(prApi(SHA_R))), null, 'the checkout');
+  assert.equal(shipReadyReason('gh pr merge https://github.com/o/r/pull/12', tempDir('nogit-'), null, readyDeps(prApi(SHA_R))), null);
+});
+
+test('#386: gh pr merge blocks a head with zero check runs', () => {
+  const dir = shipRepo();
+  const map = prApi(SHA_R, { [`repos/o/r/commits/${SHA_R}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] } });
+  for (const cmd of ['gh pr merge 12 --squash', 'gh pr merge --auto --squash']) {
+    const r = shipReadyReason(cmd, dir, null, readyDeps(map));
+    assert.match(r || '', /no check runs/, cmd);
+    assert.match(r, /Nothing was spent/);
+  }
+});
+
+test('#386: gh pr merge blocks when any check run is older than 60 minutes', () => {
+  const dir = shipRepo();
+  const runs = (...mins) => ({ total_count: mins.length, check_runs: mins.map((m) => ({ name: `c${m}`, status: 'completed', conclusion: 'success', started_at: at(m + 5), completed_at: at(m) })) });
+  const key = `repos/o/r/commits/${SHA_R}/check-runs?per_page=100`;
+  const old = shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [key]: runs(61) })));
+  assert.match(old || '', /older than 60 minutes/);
+  assert.match(shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [key]: runs(5, 61) }))) || '', /older than 60 minutes/, 'one stale check is enough');
+  assert.equal(shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [key]: runs(59, 2) }))), null);
+  // A check still running is dated by its start.
+  const running = { total_count: 1, check_runs: [{ name: 'c', status: 'in_progress', conclusion: null, started_at: at(70), completed_at: null }] };
+  assert.match(shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [key]: running }))) || '', /older than 60 minutes/);
+});
+
+test('#386: gh pr merge blocks a head behind its base', () => {
+  const dir = shipRepo();
+  const behind = shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [`repos/o/r/compare/main...${SHA_R}`]: { status: 'diverged', ahead_by: 1, behind_by: 3 } })));
+  assert.match(behind || '', /3 commits behind main/);
+  assert.equal(shipReadyReason('gh pr merge 12', dir, null, readyDeps(prApi(SHA_R, { [`repos/o/r/compare/main...${SHA_R}`]: { status: 'ahead', ahead_by: 4, behind_by: 0 } }))), null);
+});
+
+test('#386: gh pr merge blocks on any state it cannot read', () => {
+  const dir = shipRepo();
+  const checks = `repos/o/r/commits/${SHA_R}/check-runs?per_page=100`;
+  const cases = {
+    'no PR': { 'repos/o/r/pulls/12': null },
+    'PR head unreadable': { 'repos/o/r/pulls/12': { number: 12, head: { ref: 'feat/x' }, base: { ref: 'main' } } },
+    'PR of another branch': { 'repos/o/r/pulls/12': { number: 12, head: { ref: 'feat/y', sha: SHA_R }, base: { ref: 'main' } } },
+    'checks unreadable': { [checks]: null },
+    'more checks than one page': { [checks]: { total_count: 101, check_runs: [{ name: 'c', status: 'completed', started_at: at(2), completed_at: at(1) }] } },
+    'check with no time': { [checks]: { total_count: 1, check_runs: [{ name: 'c', status: 'queued', started_at: null, completed_at: null }] } },
+    'compare unreadable': { [`repos/o/r/compare/main...${SHA_R}`]: null },
+    'compare without behind_by': { [`repos/o/r/compare/main...${SHA_R}`]: { status: 'ahead' } },
+  };
+  for (const [name, over] of Object.entries(cases)) {
+    assert.match(shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, over))) || '', /could not (?:read|compare)|is not feat\/x/, name);
+  }
+  const byBranch = (list) => shipReadyReason('gh pr merge feat/x', dir, null, readyDeps(prApi(SHA_R, { 'repos/o/r/pulls?head=o%3Afeat%2Fx&state=open': list })));
+  assert.match(byBranch(null) || '', /could not read/);
+  assert.match(byBranch([]) || '', /no open PR/);
+  assert.match(byBranch([{ number: 12 }, { number: 14 }]) || '', /2 open PRs/);
+  for (const cmd of ['gh pr checks 12 --watch && gh pr merge 12 --squash', 'gh pr merge "$N"']) {
+    assert.match(shipReadyReason(cmd, dir, null, readyDeps(prApi(SHA_R))) || '', /can't read which/, cmd);
+  }
+});
+
+test('#386: a push, a --disable-auto and a non-gated call read nothing and pass', () => {
+  const dir = shipRepo();
+  for (const cmd of ['git push -u origin feat/x', 'gh pr merge 12 --disable-auto', 'gh pr view 12', 'gh pr checks 12', 'echo "gh pr merge 12"']) {
+    assert.equal(shipReadyReason(cmd, dir, null, noReads), null, cmd);
+  }
+});
+
+test('#386: the default gh api read answers from CLAUDE_SHIP_API_STUB and fails closed on a missing path', () => {
+  const dir = shipRepo();
+  const stub = join(tempDir('stub-'), 'api.json');
+  const before = process.env.CLAUDE_SHIP_API_STUB;
+  try {
+    process.env.CLAUDE_SHIP_API_STUB = stub;
+    writeFileSync(stub, JSON.stringify(prApi(SHA_R, { [`repos/o/r/commits/${SHA_R}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'c', status: 'completed', started_at: new Date(Date.now() - 5 * MIN).toISOString(), completed_at: new Date().toISOString() }] } })));
+    assert.equal(shipReadyReason('gh pr merge 12', dir, null, { prHead }), null);
+    writeFileSync(stub, '{}');
+    assert.match(shipReadyReason('gh pr merge 12', dir, null, { prHead }) || '', /could not read/);
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_SHIP_API_STUB;
+    else process.env.CLAUDE_SHIP_API_STUB = before;
+  }
+});
+
+test('#386 through the real hook: an unverified create and a stale merge block before the approval is spent', () => {
+  const ONE = answeredAll({ 'Ship?': 'Push, PR and merge' });
+  const h = tmpHome();
+  const r = namedRepo(h, 'r', 'feat/x');
+  const sha = headSha(r);
+  const stub = join(h, '.claude', 'ship-api-stub.json');
+  const api = (over) => {
+    const map = {};
+    for (const [k, v] of Object.entries(prApi(sha, over))) map[k.replace('repos/o/r/', 'repos/o/r/')] = v;
+    writeFileSync(stub, JSON.stringify(map));
+  };
+  const hook = pipedShip(h, ONE);
+  api();
+  const create = hook('gh pr create --fill', r, 'k1');
+  assert.equal(create.status, 2, create.stderr);
+  assert.match(create.stderr, /no qa\.mjs PASS stamp/);
+  stampQa(r);
+  assert.equal(hook('gh pr create --fill', r, 'k2').status, 0, 'the same create once its head is stamped: the approval was not spent');
+  const fresh = { total_count: 1, check_runs: [{ name: 'c', status: 'completed', started_at: new Date(Date.now() - 80 * MIN).toISOString(), completed_at: new Date(Date.now() - 70 * MIN).toISOString() }] };
+  api({ [`repos/o/r/commits/${sha}/check-runs?per_page=100`]: fresh });
+  const stale = hook('gh pr merge 12 --squash', r, 'k3');
+  assert.equal(stale.status, 2, stale.stderr);
+  assert.match(stale.stderr, /older than 60 minutes/);
+  fresh.check_runs[0].completed_at = new Date().toISOString();
+  fresh.check_runs[0].started_at = new Date(Date.now() - 5 * MIN).toISOString();
+  api({ [`repos/o/r/commits/${sha}/check-runs?per_page=100`]: fresh });
+  assert.equal(hook('gh pr merge 12 --squash', r, 'k4').status, 0, 'the merge once its checks are fresh');
+  rmSync(stub);
+  const none = hook('gh pr merge 12 --squash', r, 'k5');
+  assert.equal(none.status, 2, 'no readable state: blocked');
 });
