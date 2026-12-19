@@ -353,7 +353,7 @@ test('--stage refuses, index untouched, when a hook command still names a wired 
   assert.equal(tag(r), 'S');
 });
 
-test('--stage with no arguments uses the repo of the cwd and the hooks next to the script (#476)', () => {
+test('--stage with no arguments uses the repo of the cwd (#476)', () => {
   const ownHooks = resolve(dirname(SCRIPT), '..', 'hooks');
   const r = repo(ownHooks);
   track(r, '{"enabledPlugins":{"x@y":true}}\n');
