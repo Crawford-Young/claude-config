@@ -1,7 +1,7 @@
 // node --test scripts/test/setup-cloud.test.mjs
 // setup-cloud.sh against a throwaway checkout root and HOME: the ~/code link, the generated
 // CLAUDE.md (domains by marker file), the hook wiring per checkout and idempotence. Toolchain
-// installs are skipped.
+// installs are skipped, except the rokit tool installer, run against a fake `curl` on PATH.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -28,10 +28,10 @@ function sandbox(siblings) {
     mkdirSync(join(root, name, marker.includes('/') ? marker.split('/')[0] : ''), { recursive: true });
     if (!marker.endsWith('/')) writeFileSync(join(root, name, marker), '');
   }
-  const run = () =>
+  const run = (env = {}) =>
     spawnSync('bash', [join(repo, 'setup-cloud.sh')], {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1', SETUP_CLOUD_MANAGED_SETTINGS: join(base, 'etc', 'managed-settings.json') },
+      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1', SETUP_CLOUD_MANAGED_SETTINGS: join(base, 'etc', 'managed-settings.json'), ...env },
     });
   return { base, root, home, repo, run };
 }
@@ -131,4 +131,102 @@ test('each git checkout gets the hooks: an untracked settings.json excluded, a t
   assert.equal(s.run().status, 0);
   assert.equal(readFileSync(settingsPath, 'utf8'), written);
   assert.equal(exclude(), excluded);
+});
+
+// A fake `curl`: logs each URL, then serves https://github.com/<path> from $FAKE_CURL_ROOT/<path>
+// to the -o file, or fails as curl -f does on a 404. $FAKE_CURL_SLEEP stalls it first.
+const FAKE_CURL = `#!/usr/bin/env bash
+out=""
+while [ $# -gt 1 ]; do
+    [ "$1" = "-o" ] && { out="$2"; shift; }
+    shift
+done
+url="$1"
+echo "$url" >> "$FAKE_CURL_LOG"
+[ -n "\${FAKE_CURL_SLEEP:-}" ] && sleep "$FAKE_CURL_SLEEP"
+src="$FAKE_CURL_ROOT/\${url#https://github.com/}"
+[ -f "$src" ] || exit 22
+cp "$src" "$out"
+`;
+
+/** A sandbox holding one Rojo repo with the given rokit.toml, a fake curl and a bin dir for the installs. */
+function rokitSandbox(toml) {
+  const s = sandbox({ place: 'default.project.json' });
+  writeFileSync(join(s.root, 'place', 'rokit.toml'), toml);
+  const fake = join(s.base, 'fakebin');
+  const bin = join(s.base, 'bin');
+  const releases = join(s.base, 'releases');
+  const log = join(s.base, 'curl.log');
+  mkdirSync(fake);
+  mkdirSync(bin);
+  writeFileSync(join(fake, 'curl'), FAKE_CURL, { mode: 0o755 });
+  writeFileSync(log, '');
+  /** Publish a release asset at <owner>/<repo>/releases/download/<tag>/<asset> holding a `tool` that prints `tool version`. */
+  const publish = (owner, repo, tag, asset, tool, version) => {
+    const dir = join(releases, owner, repo, 'releases', 'download', tag);
+    mkdirSync(dir, { recursive: true });
+    const exe = join(s.base, `${tool}.exe`);
+    writeFileSync(exe, `#!/bin/sh\necho "${tool} ${version}"\n`);
+    const zip = spawnSync('python3', ['-c', 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], sys.argv[3])', join(dir, asset), exe, `${tool}-${version}/${tool}`]);
+    assert.equal(zip.status, 0, String(zip.stderr));
+  };
+  const run = (env = {}) =>
+    s.run({
+      PATH: `${fake}:${bin}:${process.env.PATH}`,
+      SETUP_CLOUD_SKIP_TOOLCHAINS: undefined,
+      SETUP_CLOUD_BIN_DIR: bin,
+      FAKE_CURL_ROOT: releases,
+      FAKE_CURL_LOG: log,
+      ...env,
+    });
+  const urls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  return { ...s, bin, publish, run, urls };
+}
+
+test('rokit: installs each [tools] pin from its release, double- or single-quoted; nothing else', { skip }, () => {
+  const s = rokitSandbox(
+    [
+      '# pinned tools',
+      '[tools]',
+      'faketool = "acme/faketool@1.2.3"',
+      "quoted = 'acme/quoted@0.4.0' # literal string",
+      'missing = "acme/missing@1.0.0"',
+      'broken = "no-slash-here"',
+      '',
+      '[other]',
+      'stray = "acme/stray@9.9.9"',
+      '',
+    ].join('\n'),
+  );
+  s.publish('acme', 'faketool', 'v1.2.3', 'faketool-1.2.3-linux-x86_64.zip', 'faketool', '1.2.3');
+  s.publish('acme', 'quoted', '0.4.0', 'quoted-linux.zip', 'quoted', '0.4.0');
+
+  const r = s.run();
+  assert.equal(r.status, 0, r.stderr);
+  for (const [tool, version] of [['faketool', '1.2.3'], ['quoted', '0.4.0']]) {
+    const out = spawnSync(join(s.bin, tool), ['--version'], { encoding: 'utf8' });
+    assert.equal(out.stdout.trim(), `${tool} ${version}`, tool);
+  }
+  assert.ok(!s.urls().some((u) => u.includes('stray')), 'a pin outside [tools] is not a tool');
+  assert.ok(s.urls().every((u) => u.startsWith('https://github.com/acme/')));
+  assert.match(r.stderr, /missing 1\.0\.0 install failed/);
+  assert.match(r.stderr, /broken = "no-slash-here"/, 'a malformed [tools] line warns');
+  assert.doesNotMatch(r.stderr, /faketool|quoted|stray/);
+  assert.match(r.stdout, /setup-cloud: done/);
+
+  // A second run finds both on PATH at the pinned version and downloads nothing for them.
+  const before = s.urls().length;
+  assert.equal(s.run().status, 0);
+  assert.ok(s.urls().slice(before).every((u) => u.includes('/missing/')));
+});
+
+test('rokit: the installs are capped as a whole; setup goes on past the cap', { skip }, () => {
+  const s = rokitSandbox('[tools]\nslow = "acme/slow@1.0.0"\nslower = "acme/slower@1.0.0"\n');
+  const start = Date.now();
+  const r = s.run({ SETUP_CLOUD_ROKIT_TIMEOUT: '2', FAKE_CURL_SLEEP: '30' });
+  assert.ok(Date.now() - start < 20000, `took ${Date.now() - start} ms`);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /rokit tool installs timed out after 2s/);
+  assert.match(r.stdout, /setup-cloud: done/);
+  assert.ok(existsSync(join(s.root, 'CLAUDE.md')));
 });
