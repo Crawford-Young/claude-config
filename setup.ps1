@@ -15,31 +15,6 @@ if (-not (Test-Path $claudeSkills)) {
     New-Item -ItemType Directory -Force -Path $claudeSkills | Out-Null
 }
 
-Get-ChildItem $skillsDir -Directory | ForEach-Object {
-    $name = $_.Name
-    $target = $_.FullName
-    $junction = Join-Path $claudeSkills $name
-
-    if (Test-Path $junction) {
-        $item = Get-Item $junction -Force
-        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
-            Write-Host "Already linked: $name (skipping)"
-            return
-        }
-        Write-Warning "$junction exists and is not a junction. Remove it manually first."
-        return
-    }
-
-    New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
-    Write-Host "Linked: $name"
-}
-
-# --- Workspace standards (CLAUDE.md + reference docs) ---
-# File symlinks require Developer Mode (Settings > System > For developers) or an elevated shell.
-$code = "$env:USERPROFILE\code"
-$wsRepo = Join-Path $repo "workspace"
-New-Item -ItemType Directory -Force "$code\docs" | Out-Null
-
 # Get-Item, not Test-Path: Test-Path follows the link, so it can miss a dangling one.
 # Only a junction or symlink with a target counts: OneDrive placeholders and app execution
 # aliases are reparse points too, and deleting one would delete the real item.
@@ -67,6 +42,16 @@ function Link-Item($linkPath, $targetPath, $kind) {
     New-Item -ItemType $kind -Path $linkPath -Target $targetPath | Out-Null
     Write-Host "Linked: $linkPath"
 }
+
+Get-ChildItem $skillsDir -Directory | ForEach-Object {
+    Link-Item (Join-Path $claudeSkills $_.Name) $_.FullName Junction
+}
+
+# --- Workspace standards (CLAUDE.md + reference docs) ---
+# File symlinks require Developer Mode (Settings > System > For developers) or an elevated shell.
+$code = "$env:USERPROFILE\code"
+$wsRepo = Join-Path $repo "workspace"
+New-Item -ItemType Directory -Force "$code\docs" | Out-Null
 
 # --- Agents (subagent defs) ---
 $agentsDir = Join-Path $repo "agents"
