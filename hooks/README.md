@@ -156,8 +156,8 @@ fixed false verdict; change them only with a test:
   answers whose label names exactly its owner/repo and binds under
   `<uuid>#<owner/repo>`; a repo no label names blocks, and so does a call
   whose repo the guard can't read (not canonical); a refusal on any of its
-  own questions wins. With no label, the answer binds once as before; an answer spent
-  whole never also binds per repo, nor the reverse. Canonical means each call of
+  own questions wins. With no label, the answer binds once as before.
+  Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the
   cd), read by its own strict tokenizer: plain words, `'…'`, and `"…"` with

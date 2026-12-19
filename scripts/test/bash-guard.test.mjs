@@ -3046,21 +3046,6 @@ test('#456 review round 3 (scenario M): a checkout made mid-ship never turns a b
   assert.match(second.stderr, /covers github\.com\/o\/foo#feat\/a/);
 });
 
-test('#456 review: one answer never binds both whole and per repo — state spent one way blocks the other', () => {
-  const { h } = pushGateTmp();
-  const alpha = namedRepo(h, 'alpha', 'feat/a');
-  const labelled = { ...answeredAll({ 'o/alpha: push, PR and merge?': 'Ship it' }), uuid: 'u-mix' };
-  const whole = { ...answeredAll({ 'Push, PR and merge?': 'Ship it' }), uuid: 'u-mix' };
-  for (const [record, seeded, why] of [
-    [labelled, { 'u-mix': ['git push'] }, /already ships under the whole answer/],
-    [whole, { 'u-mix#o/alpha': { target: 'github.com/o/alpha#feat/a', calls: null } }, /already ships under its per-repo questions/],
-  ]) {
-    const { stateFile } = pushGateTmp();
-    writeFileSync(stateFile, JSON.stringify(seeded));
-    assert.match(pushGateReason('git push -u origin feat/a', alpha, transcriptOf(h, record), stateFile, undefined, null, { prHead }) || '', why);
-  }
-});
-
 test('#456 review: a step that can move HEAD before a one-shot call leaves the answer spent (probe Q1, P7)', () => {
   const { h } = pushGateTmp();
   const r = namedRepo(h, 'r', 'main');

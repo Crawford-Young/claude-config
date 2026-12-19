@@ -2199,7 +2199,7 @@ const askRemedy = (verb) =>
  *  canonical command (a lone call, or a chain for one branch), else spent once
  *  per verb. In an answer with repo-labelled questions, a call takes the
  *  answers whose label names its repo, under its own binding (repoScope,
- *  #456); one answer never binds both ways. `transcriptPath` is read lazily — a non-gated command never touches disk here. `deps.prHead`
+ *  #456). `transcriptPath` is read lazily — a non-gated command never touches disk here. `deps.prHead`
  *  replaces gh's PR head lookup (tests). */
 export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateStateFile(), toolUseId = undefined, tool = null, deps = {}) {
   const verbs = gatedVerbs(raw, cwd, tool);
@@ -2246,12 +2246,6 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
     }
     // One binding per owner/repo the labels name exactly.
     key = `${record.uuid}#${scope.repo}`;
-  }
-  // An answer already spent whole never also binds per repo, nor the reverse
-  // (state an earlier hook version wrote under the other reading).
-  const spentKeys = Object.keys(readState(stateFile));
-  if (scope ? spentKeys.includes(record.uuid) : spentKeys.some((k) => k.startsWith(`${record.uuid}#`))) {
-    return `This approval already ships under ${scope ? 'the whole answer' : 'its per-repo questions'}; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
   }
   const held = shipGate(key, verbs, readShip, stateFile, toolUseId, transcriptPath);
   if (held?.spent) return `${held.spent} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;
