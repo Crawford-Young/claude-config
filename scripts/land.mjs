@@ -116,7 +116,7 @@ function cmdStart() {
   // A repo that vendors a file this commit changed breaks silently at its next PR (#281).
   const mapFile = join(wt, 'harness-map.json');
   if (existsSync(mapFile)) {
-    const landed = gitOrDie(wt, ['diff', '--name-only', 'HEAD~1', 'HEAD']).split('\n');
+    const landed = gitOrDie(wt, ['diff', '--name-only', '--no-renames', 'HEAD~1', 'HEAD']).split('\n');
     for (const n of consumerNotices(JSON.parse(readFileSync(mapFile, 'utf8')), landed)) log(`NOTICE: ${n}`);
   }
   log('next: get user approval, then push (git push -u origin chore/' + slug + ') and open the PR (rebase-merge).');
