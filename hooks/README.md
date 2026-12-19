@@ -137,8 +137,29 @@ fixed false verdict; change them only with a test:
   neither). After that, every gated call under it must be a lone canonical
   command for that same target; anything else blocks with "Nothing was
   spent". If its first gated call is anything else, it stays one-shot as
-  before #305: `push`, `pr create` and `pr merge` once each. A command with
-  more than one gated verb is blocked unspent either way. Canonical means
+  before #305: `push`, `pr create` and `pr merge` once each, and it never
+  binds — no step beside a gated call can be trusted to leave its target
+  alone (#456 review: `git stash branch`, a `.git/HEAD` write, `-c
+  core.fsmonitor`, `printf -v PATH` all move it), so a CI-fix push after
+  `cd … && git commit … && git push …` needs a new answer. A command with more than one gated verb passes only
+  as a canonical chain (#456): CALLs joined by `&&` (PowerShell: or `;`),
+  each read live before any runs, all shipping one target, a create and a
+  merge at most once, a merge last (`git push -u origin b && gh pr create
+  …`); any other is blocked unspent. A chain's binding is never released,
+  and only its last call's create or merge is refunded when it errors: its
+  earlier calls may have shipped. One AskUserQuestion with a question per
+  repo approves each repo on its own (#456): a question's lead is a repo
+  label only when it is `owner/repo:`, any case (`Crawford-Young/claude-config:
+  push, PR and merge?`); a bare `repo:` or `Approval:` is none, since nothing
+  the hook could check (a checkout on disk can be faked) tells a repo name
+  from a word. Once any question leads with a label, a call takes only the
+  answers whose label names exactly its owner/repo and binds under
+  `<uuid>#<owner/repo>`; a repo no label names blocks, and so do a remote
+  that isn't exactly host/owner/repo (a `..` or extra segment), a call
+  whose repo the guard can't read (not canonical), and an answer an earlier
+  hook version already bound whole; a refusal on any of its own questions
+  wins. With no label, the answer binds once as before.
+  Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the
   cd), read by its own strict tokenizer: plain words, `'…'`, and `"…"` with
