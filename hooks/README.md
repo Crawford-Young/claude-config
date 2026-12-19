@@ -154,9 +154,10 @@ fixed false verdict; change them only with a test:
   the hook could check (a checkout on disk can be faked) tells a repo name
   from a word. Once any question leads with a label, a call takes only the
   answers whose label names exactly its owner/repo and binds under
-  `<uuid>#<owner/repo>`; a repo no label names blocks, and so does a call
-  whose repo the guard can't read (not canonical); a refusal on any of its
-  own questions wins. With no label, the answer binds once as before.
+  `<uuid>#<owner/repo>`; a repo no label names blocks, and so do a remote
+  that isn't exactly host/owner/repo (a `..` segment), a call whose repo the
+  guard can't read (not canonical), and an answer an earlier hook version
+  already bound whole; a refusal on any of its own questions wins. With no label, the answer binds once as before.
   Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the

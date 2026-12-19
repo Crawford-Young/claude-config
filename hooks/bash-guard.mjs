@@ -2186,7 +2186,9 @@ function repoScope(answers, slugOf) {
   const labelled = Object.keys(answers ?? {}).map((q) => [q, REPO_LABEL.exec(q)]).filter(([, m]) => m);
   if (!labelled.length) return null;
   const slug = slugOf();
-  const repo = slug?.toLowerCase().split('/').slice(1, 3).join('/');
+  // Exactly host/owner/repo: a `..` or extra segment could reach another repo.
+  const parts = slug?.toLowerCase().split('/');
+  const repo = parts?.length === 3 && !parts.some((p) => !p || p === '.' || p === '..') ? parts.slice(1).join('/') : null;
   const mine = labelled.filter(([, m]) => repo && `${m[1]}/${m[2]}`.toLowerCase() === repo);
   return { slug, repo, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
 }
@@ -2246,6 +2248,10 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
     }
     // One binding per owner/repo the labels name exactly.
     key = `${record.uuid}#${scope.repo}`;
+    // An answer an earlier hook version already bound or spent whole stays that way.
+    if (record.uuid in readState(stateFile)) {
+      return `This approval already ships under the whole answer; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
+    }
   }
   const held = shipGate(key, verbs, readShip, stateFile, toolUseId, transcriptPath);
   if (held?.spent) return `${held.spent} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;

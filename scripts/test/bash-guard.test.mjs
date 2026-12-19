@@ -3198,3 +3198,22 @@ test('#456 piped JSON through the real hook: each shape', () => {
   assert.equal(third.status, 2, 'box 3 gamma');
   assert.match(third.stderr, /names no question for github\.com\/o\/gamma/);
 });
+
+// --- #456 final review: M1 (pre-upgrade whole-answer state), M2 (`..` remote) ---
+
+test('#456 review: a labelled answer an earlier hook bound or spent whole gets no per-repo bindings', () => {
+  const { h, stateFile } = pushGateTmp();
+  const alpha = namedRepo(h, 'alpha', 'feat/a');
+  const t = transcriptOf(h, answeredAll({ 'o/alpha: push, PR and merge?': 'Ship it' }));
+  const uuid = JSON.parse(readFileSync(t, 'utf8').trim().split('\n').at(-1)).uuid;
+  writeFileSync(stateFile, JSON.stringify({ [uuid]: { target: 'github.com/o/alpha#feat/a', ts: Date.now() } }));
+  assert.match(pushGateReason('git push origin main', alpha, t, stateFile, undefined, null, { prHead }) || '', /already ships under the whole answer/);
+});
+
+test('#456 review: a remote with `..` or extra segments matches no label', () => {
+  const { h, stateFile } = pushGateTmp();
+  const gamma = namedRepo(h, 'gamma', 'feat/c');
+  execFileSync('git', ['-C', gamma, 'remote', 'set-url', 'origin', 'https://github.com/o/alpha/../gamma.git']);
+  const t = transcriptOf(h, answeredAll({ 'o/alpha: push, PR and merge?': 'Ship it' }));
+  assert.match(pushGateReason('git push -u origin feat/c', gamma, t, stateFile, undefined, null, { prHead }) || '', /names no question/);
+});
