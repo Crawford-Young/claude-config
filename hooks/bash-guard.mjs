@@ -46,9 +46,8 @@
 //      and one merge, which uses it up (#305). Every later gated call under a
 //      bound approval must be a lone canonical command too. Any other first
 //      call spends one-shot as before: each verb once, and the approval never
-//      binds. An answer whose questions lead with repo labels (`owner/repo:`,
-//      or a checkout's name under the workspace root) binds per repo name; a
-//      repo no label names blocks (repoScope, #456).
+//      binds. An answer whose questions lead with `owner/repo:` labels binds
+//      per repo; a repo no label names blocks (repoScope, #456).
 //      A command holding more than one gated verb is blocked outright unless
 //      it is a canonical chain for one target (#456), so a compound never
 //      spends one approval twice.
@@ -139,7 +138,7 @@
 // checked nothing, and a silent allow is invisible — a loud block is not.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { isMain } from '../scripts/lib.mjs';
@@ -2173,51 +2172,27 @@ function shipGate(key, verbs, readShip, file, toolUseId, transcriptPath) {
   return spend(key, verbs[0], file, toolUseId, transcriptPath) ? { spent: verbs[0] } : null;
 }
 
-// A question led by `<repo>:` or `<owner>/<repo>:` ("claude-config: push, PR and
-// merge?"), any case; a ship word is no repo.
-const REPO_LEAD = /^\s*(?:([a-z0-9][a-z0-9-]*)\/)?(?!(?:push|pr|merge|ship|land|commit)\s*:)([a-z0-9][a-z0-9._-]*)\s*:/i;
+// A question led by an `<owner>/<repo>:` label ("Crawford-Young/claude-config:
+// push, PR and merge?"), any case. A bare `<repo>:` or `Approval:` is no label:
+// it names nothing the hook can check without trusting the filesystem.
+const REPO_LABEL = /^\s*([a-z0-9][a-z0-9-]*)\/([a-z0-9._-]+)\s*:/i;
 
-/** Lowercased names of the git checkouts under the workspace root,
- *  `<root>/<repo>` and `<root>/<domain>/<repo>`. */
-function workspaceRepos() {
-  const root = workspaceRoot();
-  const names = (dir) => {
-    try {
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((e) => !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()))
-        .map((e) => e.name);
-    } catch {
-      return [];
-    }
-  };
-  const out = new Set();
-  for (const a of names(root)) {
-    if (existsSync(join(root, a, '.git'))) out.add(a.toLowerCase());
-    else for (const b of names(join(root, a))) if (existsSync(join(root, a, b, '.git'))) out.add(b.toLowerCase());
-  }
-  return out;
-}
-
-/** 8. An answer's scope for a call (#456): null when no question leads with a
- *  repo label — `<owner>/<repo>:`, or `<repo>:` naming a checkout under the
- *  workspace root, so "Approval:" is none — and one binding covers the whole
- *  answer, as before; else `{ slug, name, answers }`: the call's repo
- *  (`slugOf()`, null when unread) and the answers to the questions whose
- *  label names it (an owner in the label must match). */
+/** 8. An answer's scope for a call (#456): null when no question leads with an
+ *  `<owner>/<repo>:` label, and one binding covers the whole answer, as
+ *  before; else `{ slug, repo, answers }`: the call's repo (`slugOf()`, null
+ *  when unread), its `owner/repo`, and the answers to the questions whose
+ *  label names exactly that. */
 function repoScope(answers, slugOf) {
-  const leads = Object.keys(answers ?? {}).map((q) => [q, REPO_LEAD.exec(q)]).filter(([, m]) => m);
-  if (!leads.length) return null;
-  const known = leads.some(([, m]) => !m[1]) ? workspaceRepos() : new Set();
-  const labelled = leads.filter(([, m]) => m[1] || known.has(m[2].toLowerCase()));
+  const labelled = Object.keys(answers ?? {}).map((q) => [q, REPO_LABEL.exec(q)]).filter(([, m]) => m);
   if (!labelled.length) return null;
   const slug = slugOf();
-  const [, owner, name] = (slug ?? '').toLowerCase().split('/');
-  const mine = labelled.filter(([, m]) => name && m[2].toLowerCase() === name && (!m[1] || m[1].toLowerCase() === owner));
-  return { slug, name, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
+  const repo = slug?.toLowerCase().split('/').slice(1, 3).join('/');
+  const mine = labelled.filter(([, m]) => repo && `${m[1]}/${m[2]}`.toLowerCase() === repo);
+  return { slug, repo, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
 }
 
 const askRemedy = (verb) =>
-  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps, or an && chain of them for one branch) binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge. Multi-repo: one question per repo, led by "<owner>/<repo>:" or a workspace checkout's "<repo>:".`;
+  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps, or an && chain of them for one branch) binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge. Multi-repo: one question per repo, led by "<owner>/<repo>:".`;
 
 /** 8. git push / gh pr create / gh pr merge need an approving answer in the
  *  transcript: bound to one branch's ship when its first gated call is a
@@ -2269,14 +2244,14 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
     if (!isApproving(scope.answers) || Object.values(scope.answers).some((v) => denies(v, APPROVE_RE))) {
       return `${verb} needs explicit user approval; the answer to the question naming ${scope.slug} does not approve it. ${askRemedy(verb)}`;
     }
-    // One binding per repo name: a same-named repo of another owner hits it.
-    key = `${record.uuid}#${scope.name}`;
+    // One binding per owner/repo the labels name exactly.
+    key = `${record.uuid}#${scope.repo}`;
   }
-  // Labels read the workspace, which can change between calls: an answer
-  // already spent whole never also binds per repo, nor the reverse.
+  // An answer already spent whole never also binds per repo, nor the reverse
+  // (state an earlier hook version wrote under the other reading).
   const spentKeys = Object.keys(readState(stateFile));
   if (scope ? spentKeys.includes(record.uuid) : spentKeys.some((k) => k.startsWith(`${record.uuid}#`))) {
-    return `This approval already ships under ${scope ? 'the whole answer (no question named a known repo at its first call)' : 'its per-repo questions'}; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
+    return `This approval already ships under ${scope ? 'the whole answer' : 'its per-repo questions'}; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
   }
   const held = shipGate(key, verbs, readShip, stateFile, toolUseId, transcriptPath);
   if (held?.spent) return `${held.spent} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;

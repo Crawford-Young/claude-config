@@ -149,15 +149,14 @@ fixed false verdict; change them only with a test:
   and only its last call's create or merge is refunded when it errors: its
   earlier calls may have shipped. One AskUserQuestion with a question per
   repo approves each repo on its own (#456): a question's lead is a repo
-  label when it is `owner/repo:` or, any case, names a git checkout under the
-  workspace root (`~/code/<repo>` or `~/code/<domain>/<repo>`:
-  `claude-config: push, PR and merge?`), so `Approval:` is none. Once any
-  question leads with a label, a call takes only the answers whose label
-  names its repo (a label's owner must match) and binds under
-  `<uuid>#<repo name>`, so a same-named repo of another owner hits that
-  binding; a repo no label names blocks, and so does a call whose repo the
-  guard can't read (not canonical); a refusal on any of its own questions
-  wins. With no label, the answer binds once as before; an answer spent
+  label only when it is `owner/repo:`, any case (`Crawford-Young/claude-config:
+  push, PR and merge?`); a bare `repo:` or `Approval:` is none, since nothing
+  the hook could check (a checkout on disk can be faked) tells a repo name
+  from a word. Once any question leads with a label, a call takes only the
+  answers whose label names exactly its owner/repo and binds under
+  `<uuid>#<owner/repo>`; a repo no label names blocks, and so does a call
+  whose repo the guard can't read (not canonical); a refusal on any of its
+  own questions wins. With no label, the answer binds once as before; an answer spent
   whole never also binds per repo, nor the reverse. Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the
