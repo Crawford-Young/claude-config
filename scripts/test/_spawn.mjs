@@ -29,6 +29,7 @@ const PATH_OVERRIDES = {
   CLAUDE_PUSH_GATE_STATE: ['.claude', 'push-gate.json'],
   CLAUDE_ISSUE_BODY_STATE: ['.claude', 'issue-body-approvals.json'],
   CLAUDE_ISSUE_BODY_STUB: ['.claude', 'issue-body-stub.md'],
+  CLAUDE_SHIP_API_STUB: ['.claude', 'ship-api-stub.json'],
 };
 /** Live-session identity and the context bands (a cloud session's settings env sets them, #473)
  *  must not leak into a child; a test that needs one passes it in `env`. */
