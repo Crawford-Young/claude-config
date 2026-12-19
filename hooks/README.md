@@ -169,8 +169,8 @@ fixed false verdict; change them only with a test:
   --push --all` to exactly one URL; a branch, `refs/heads/<b>` or `HEAD` for
   the checkout), `gh pr create [flags]` (branch from `--head`, `owner:` only
   the repo's own, else the checkout) or `gh pr merge [<N>|'#N'|<branch>|<PR
-  URL>] [flags]` (a number or URL looked up with `gh pr view`, about 1–2 s;
-  none: the checkout). The repo is the remote's URL, `-R`, the PR URL or the
+  URL>] [flags]` (a number or URL looked up with `gh api …/pulls/<N>`, about
+  1–2 s; none: the checkout). The repo is the remote's URL, `-R`, the PR URL or the
   checkout's gh remote. Target, checkout, remotes and config are read live
   at each call, so a checkout or `remote set-url` in an earlier Bash call
   changes the target and blocks. Not canonical, besides anything outside the
@@ -190,6 +190,16 @@ fixed false verdict; change them only with a test:
   missing/unreadable transcript or no approving record
   blocks with a message telling the model to ask via AskUserQuestion and
   retry. A non-gated command never reads the transcript.
+  Ship readiness (#386), checked before the approval so its block spends
+  nothing: `gh pr create` needs a `qa.mjs` PASS stamp
+  (`<git common dir>/qa-stamps/<sha>.json`) for the commit its PR opens on —
+  the branch a chained `git push` sends, else the remote branch head; `gh pr
+  merge` (`--auto` too) needs check runs on the PR head, none older than 60
+  minutes (a running check by its start), and a head not behind its base.
+  Reads go through `gh api` (REST); a create or merge in a non-canonical
+  command, and any state the guard can't read, blocks. While Actions is off
+  every merge blocks — intended. `CLAUDE_SHIP_API_STUB` (a JSON file of
+  path → response) answers `gh api` in tests.
 - **Issue-body edits (rule 13, #388, `hooks/issue-body.mjs`)** — a `gh issue edit` with `-b`/`--body`/
   `-F`/`--body-file` (attached short forms too) is compared with the issue's
   live body (`gh issue view <N> --json body`, `-R`/an issue URL's repo or the

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -575,7 +575,8 @@ test('CLI #386: a run in a linked worktree stamps into the shared common dir', (
 });
 
 test('#386: the clock-shift preload moves now by +365 days and leaves explicit dates alone', () => {
-  const code = `const fs = require('node:fs');
+  const probe = join(tempDir('qa-shift-'), 'probe.mjs');
+  writeFileSync(probe, `import fs from 'node:fs';
     const real = performance.timeOrigin + performance.now();
     const days = (t) => Math.round((t - real) / 864e5);
     console.log(JSON.stringify({
@@ -583,10 +584,42 @@ test('#386: the clock-shift preload moves now by +365 days and leaves explicit d
       fixed: new Date(0).getTime(), utc: Date.UTC(2000, 0, 1), parse: Date.parse('2000-01-01T00:00:00Z'),
       inst: new Date() instanceof Date, statInst: fs.statSync('.').mtime instanceof Date,
       sub: (class D extends Date {}).prototype instanceof Date && new (class D extends Date {})(5).getTime(),
-    }));`;
-  const r = spawnSync(process.execPath, ['--import', pathToFileURL(clockShift).href, '-e', code], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    }));`);
+  const r = spawnHarness(probe, [], { env: { NODE_OPTIONS: `--import=${pathToFileURL(clockShift).href}` } });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), { now: 365, ctor: 365, call: 365, fixed: 0, utc: 946684800000, parse: 946684800000, inst: true, statInst: true, sub: 5 });
+});
+
+test('#386: under the clock-shift preload, files are dated by the shifted clock, read and written alike', () => {
+  // A process a year ahead must see the file it just wrote as new, or a hook that prunes week-old
+  // state deletes its own write; utimes takes the shifted clock's dates and stat returns them.
+  const dir = tempDir('qa-shift-fs-');
+  const probe = join(dir, 'probe.mjs');
+  writeFileSync(probe, `import fs, { statSync, utimesSync } from 'node:fs';
+    import { stat, utimes } from 'node:fs/promises';
+    const f = ${JSON.stringify(join(dir, 'f'))};
+    const min = (ms) => Math.round(ms / 60000);
+    fs.writeFileSync(f, 'x');
+    const out = { fresh: min(Date.now() - statSync(f).mtimeMs), freshDate: min(Date.now() - statSync(f).mtime.getTime()) };
+    out.lstat = min(Date.now() - fs.lstatSync(f).mtimeMs);
+    out.fstat = min(Date.now() - fs.fstatSync(fs.openSync(f, 'r')).mtimeMs);
+    out.none = fs.statSync(f + '.none', { throwIfNoEntry: false }) === undefined;
+    utimesSync(f, new Date(Date.now() - 8 * 864e5), new Date(Date.now() - 8 * 864e5));
+    out.days = Math.round((Date.now() - statSync(f).mtimeMs) / 864e5);
+    out.atimeDays = Math.round((Date.now() - statSync(f).atime.getTime()) / 864e5);
+    utimesSync(f, (Date.now() - 2 * 864e5) / 1000, (Date.now() - 2 * 864e5) / 1000);
+    out.secs = Math.round((Date.now() - statSync(f).mtimeMs) / 864e5);
+    await utimes(f, new Date(Date.now() - 3 * 864e5), new Date(Date.now() - 3 * 864e5));
+    out.promise = Math.round((Date.now() - (await stat(f)).mtimeMs) / 864e5);
+    out.cb = await new Promise((res) => fs.stat(f, (e, s) => res(Math.round((Date.now() - s.mtimeMs) / 864e5))));
+    out.big = typeof statSync(f, { bigint: true }).mtimeMs === 'bigint' && Math.round((Date.now() - Number(statSync(f, { bigint: true }).mtimeMs)) / 864e5);
+    console.log(JSON.stringify(out));`);
+  const r = spawnHarness(probe, [], { env: { NODE_OPTIONS: `--import=${pathToFileURL(clockShift).href}` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { fresh: 0, freshDate: 0, lstat: 0, fstat: 0, none: true, days: 8, atimeDays: 8, secs: 2, promise: 3, cb: 3, big: 3 });
+  // On disk the file keeps this process's clock: 3 days before its now (the real one, unless
+  // this suite itself runs shifted, when its stat is shifted too).
+  assert.equal(Math.round((Date.now() - statSync(join(dir, 'f')).mtimeMs) / 864e5), 3);
 });
 
 test('#386: the verdict run repeats the test gate with the node clock shifted +365 days; a hard-coded date fails it', () => {

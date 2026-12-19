@@ -566,7 +566,14 @@
    "kind": "script",
    "label": "qa.mjs",
    "file": "scripts/qa.mjs",
-   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384); --changed scopes the test gate to changed files for worker inner loops (#494)."
+   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384); --changed scopes the test gate to changed files for worker inner loops (#494). A full run on a clean tree also repeats the test gate as test+365d (node clock a year ahead) and stamps PASS/FAIL for HEAD in <git common dir>/qa-stamps (#386)."
+  },
+  {
+   "id": "script:clock-shift",
+   "kind": "script",
+   "label": "clock-shift.mjs",
+   "file": "scripts/clock-shift.mjs",
+   "summary": "A node --import preload that moves 'now' (Date.now, new Date(), Date()) and fs stat/utimes times +365 days; qa.mjs's test+365d gate runs the suite under it so a hard-coded date fails today (#386)."
   },
   {
    "id": "script:land",
@@ -803,6 +810,14 @@
    "label": "push-gate-approvals.json",
    "file": "~/.claude/push-gate-approvals.json",
    "summary": "Per push approval (keyed by transcript record uuid): the verbs it has spent (#75), or the repo#branch it is bound to with its calls' tool_use_ids, create and merge (#305); a per-repo answer keys `<uuid>#<owner/repo>` (#456). Self-trims to the newest 200 keys. CLAUDE_PUSH_GATE_STATE overrides the path.",
+   "external": true
+  },
+  {
+   "id": "store:qa-stamps",
+   "kind": "store",
+   "label": "qa-stamps/",
+   "file": "<git common dir>/qa-stamps/",
+   "summary": "qa.mjs's verdict per commit, <sha>.json { sha, verdict: PASS|FAIL, at, gates }, shared by every worktree of a clone; bash-guard rule 8 reads it before gh pr create (#386).",
    "external": true
   },
   {
@@ -1409,6 +1424,18 @@
    "kind": "reads"
   },
   {
+   "from": "script:qa",
+   "to": "script:clock-shift",
+   "kind": "invokes",
+   "label": "test+365d gate preload"
+  },
+  {
+   "from": "script:qa",
+   "to": "store:qa-stamps",
+   "kind": "writes",
+   "label": "verdict for a clean HEAD"
+  },
+  {
    "from": "hook:active-repo",
    "to": "script:lib",
    "kind": "reads",
@@ -1418,7 +1445,7 @@
    "from": "hook:bash-guard",
    "to": "script:lib",
    "kind": "reads",
-   "label": "isMain"
+   "label": "isMain, readQaStamp"
   },
   {
    "from": "hook:browser-gate",
@@ -1568,6 +1595,12 @@
    "to": "store:push-gate-approvals",
    "kind": "writes",
    "label": "rule 8: spends the approval per verb"
+  },
+  {
+   "from": "hook:bash-guard",
+   "to": "store:qa-stamps",
+   "kind": "reads",
+   "label": "rule 8: gh pr create needs a PASS for the PR head"
   },
   {
    "from": "hook:bash-guard",
