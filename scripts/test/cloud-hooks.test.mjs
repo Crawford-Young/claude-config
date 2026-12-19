@@ -5,8 +5,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
 import { addExcludeLine, CLOUD_ENV, hookCommand, mergeHooks, stripHooks, WIRING } from '../cloud-hooks.mjs';
@@ -282,15 +282,15 @@ test('stripHooks undoes mergeHooks: own hooks, env keys and empty containers the
   const base = { env: { A: '1' }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node mine.mjs' }] }] } };
   const edited = { ...structuredClone(base), enabledPlugins: { 'z@y': true } };
   const wired = mergeHooks(edited, HOOKS).settings;
-  assert.deepEqual(stripHooks(wired, HOOKS, base), edited);
-  assert.deepEqual(stripHooks(mergeHooks({}, HOOKS).settings, HOOKS, {}), {});
+  assert.deepEqual(stripHooks(wired, base), edited);
+  assert.deepEqual(stripHooks(mergeHooks({}, HOOKS).settings, {}), {});
   // A key of its own the session set to another value is the session's edit, and stays.
   const own = mergeHooks({}, HOOKS).settings;
   own.env.CLAUDE_CTX_WARN = '1';
-  assert.deepEqual(stripHooks(own, HOOKS, {}), { env: { CLAUDE_CTX_WARN: '1' } });
+  assert.deepEqual(stripHooks(own, {}), { env: { CLAUDE_CTX_WARN: '1' } });
   // An unquoted entry an earlier run wrote is stripped too.
   const legacy = { hooks: { Stop: [{ hooks: [{ type: 'command', command: `node ${HOOKS}/cloud-stop-guard.mjs` }] }] } };
-  assert.deepEqual(stripHooks(legacy, HOOKS, {}), {});
+  assert.deepEqual(stripHooks(legacy, {}), {});
 });
 
 test('--stage stages a hidden tracked settings.json without the hooks, keeps them in the working copy (#476)', () => {
@@ -320,6 +320,67 @@ test('--stage refuses a settings.json that is not tracked and hidden, exit 1', (
   const res = spawnHarness(SCRIPT, ['--stage', r.dir, HOOKS]);
   assert.equal(res.status, 1);
   assert.match(res.stderr, /not a tracked, hidden/);
+});
+
+test('stripHooks matches the hooks by file name, whatever directory they were wired with (#476)', () => {
+  const wired = mergeHooks({}, '/home/user/claude-config/hooks').settings;
+  assert.deepEqual(stripHooks(wired, {}), {});
+  const legacy = { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node /elsewhere/hooks/cloud-stop-guard.mjs' }] }] } };
+  assert.deepEqual(stripHooks(legacy, {}), {});
+});
+
+test('--stage strips hooks wired with another directory spelling than the one it is given (#476)', () => {
+  const r = repo('/home/user/claude-config/hooks');
+  track(r, '{"enabledPlugins":{"x@y":true}}\n');
+  assert.equal(r.run().status, 0);
+  const res = spawnHarness(SCRIPT, ['--stage', r.dir, '/root/code/claude-config/hooks']);
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(r.git('show', ':.claude/settings.json').stdout), { enabledPlugins: { 'x@y': true } });
+});
+
+test('--stage refuses, index untouched, when a hook command still names a wired hook after stripping (#476)', () => {
+  const r = repo();
+  track(r, '{"enabledPlugins":{"x@y":true}}\n');
+  assert.equal(r.run().status, 0);
+  const wired = JSON.parse(readFileSync(r.settingsPath, 'utf8'));
+  wired.hooks.Stop.push({ hooks: [{ type: 'command', command: 'node /x/context-gauge.mjs --extra' }] });
+  writeFileSync(r.settingsPath, JSON.stringify(wired));
+  const before = r.git('ls-files', '-s', '--', '.claude/settings.json').stdout;
+  const res = spawnHarness(SCRIPT, ['--stage', r.dir, HOOKS]);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /context-gauge/);
+  assert.equal(r.git('ls-files', '-s', '--', '.claude/settings.json').stdout, before);
+  assert.equal(tag(r), 'S');
+});
+
+test('--stage with no arguments uses the repo of the cwd and the hooks next to the script (#476)', () => {
+  const ownHooks = resolve(dirname(SCRIPT), '..', 'hooks');
+  const r = repo(ownHooks);
+  track(r, '{"enabledPlugins":{"x@y":true}}\n');
+  assert.equal(r.run().status, 0);
+  const sub = join(r.dir, 'sub');
+  mkdirSync(sub);
+  const res = spawnHarness(SCRIPT, ['--stage'], { cwd: sub });
+  assert.equal(res.status, 0, res.stderr);
+  assert.deepEqual(JSON.parse(r.git('show', ':.claude/settings.json').stdout), { enabledPlugins: { 'x@y': true } });
+});
+
+test('--stage keeps the index mode of the file (#476)', () => {
+  const r = repo();
+  track(r, '{"enabledPlugins":{"x@y":true}}\n');
+  chmodSync(r.settingsPath, 0o755);
+  r.git('add', '.claude/settings.json');
+  r.git('commit', '-qm', 'exec');
+  assert.equal(r.run().status, 0);
+  const res = spawnHarness(SCRIPT, ['--stage', r.dir, HOOKS]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(r.git('ls-files', '-s', '--', '.claude/settings.json').stdout, /^100755 /);
+});
+
+test('--stage outside a git work tree with no repo argument is a usage error', () => {
+  const res = spawnHarness(SCRIPT, ['--stage'], { cwd: tempDir('not-a-repo-') });
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /usage/);
 });
 
 test('missing arguments are a usage error', () => {
