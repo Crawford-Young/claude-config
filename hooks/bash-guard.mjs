@@ -45,11 +45,10 @@
 //      ships, read live, and covers that branch's later pushes, one PR create
 //      and one merge, which uses it up (#305). Every later gated call under a
 //      bound approval must be a lone canonical command too. Any other first
-//      call spends one-shot as before: each verb once, pinning the target its
-//      gated call reads alone when no other step could change it (looseShip);
-//      the first canonical call for that target then binds the approval
-//      (#456). An answer whose questions lead with repo labels binds per repo
-//      name; a repo no label names blocks (repoScope, #456).
+//      call spends one-shot as before: each verb once, and the approval never
+//      binds. An answer whose questions lead with repo labels (`owner/repo:`,
+//      or a checkout's name under the workspace root) binds per repo name; a
+//      repo no label names blocks (repoScope, #456).
 //      A command holding more than one gated verb is blocked outright unless
 //      it is a canonical chain for one target (#456), so a compound never
 //      spends one approval twice.
@@ -140,7 +139,7 @@
 // checked nothing, and a silent allow is invisible — a loud block is not.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { isMain } from '../scripts/lib.mjs';
@@ -1857,38 +1856,6 @@ export function canonicalShip(raw, cwd, tool = null, deps = {}) {
   return ships.length === 1 ? ships[0] : shipChain(ships);
 }
 
-// Steps that leave a ship target alone: they switch no branch and set no
-// remote, config or env a gated call beside them reads (#456).
-const KEEPS_GIT = /^(?:add|commit|status|diff|log|show|fetch|pull|merge|stash|restore|rm|mv|rev-parse|ls-files|grep|blame|describe|cherry-pick|revert|push)$/;
-const KEEPS_CMD = /^(?:echo|printf|sleep|true|tail|head|cat|grep|wc|ls|pwd|sort)$/i;
-
-/** 8. The target a command's one gated call ships, read as if it ran alone in
- *  the dir the big parser places it in: `{ target }`, or `{ why }` when the
- *  command holds other than one gated call, a step that could change what it
- *  ships (any but KEEPS_GIT, `gh pr checks|view|list|status|diff`, `gh run`
- *  and KEEPS_CMD; a GH_/GIT_ variable set anywhere), or a call outside the
- *  canonical grammar. It pins a one-shot approval to one branch and routes a
- *  call to its repo's answer (#456). */
-function looseShip(raw, cwd, tool, deps) {
-  if (/\b(?:GH|GIT)_\w*\s*=/i.test(String(raw ?? ''))) return { why: 'it sets a GH_ or GIT_ variable' };
-  const found = [];
-  for (const { cmd, words: w, dir } of commands(scrub(String(raw ?? '')), newScope(cwd, tool))) {
-    if (/^git$/i.test(cmd)) {
-      const g = gitCall(w, dir);
-      if (g.sub === 'push' && !g.args.includes('--dry-run') && !isBranchDelete(g.args)) found.push({ w, dir });
-      else if (!KEEPS_GIT.test(g.sub ?? '')) return { why: `its \`git ${g.sub ?? ''}\` step could change what it ships` };
-    } else if (/^gh$/i.test(cmd)) {
-      const nonFlag = w.slice(1).filter((a, i, all) => !a.startsWith('-') && !/^(?:-R|--repo)$/.test(all[i - 1]));
-      if (nonFlag[0] === 'pr' && (nonFlag[1] === 'create' || nonFlag[1] === 'merge')) found.push({ w, dir });
-      else if (!(nonFlag[0] === 'run' || (nonFlag[0] === 'pr' && /^(?:checks|view|list|status|diff)$/.test(nonFlag[1] ?? '')))) return { why: `its \`gh ${nonFlag.slice(0, 2).join(' ')}\` step could change what it ships` };
-    } else if (!KEEPS_CMD.test(cmd)) return { why: `its \`${cmd}\` step could change what it ships` };
-  }
-  if (found.length !== 1) return { why: `it holds ${found.length} gated calls` };
-  const [{ w, dir }] = found;
-  if (typeof dir !== 'string') return { why: 'the guard cannot place its dir' };
-  return shipCall(w.map((word) => ({ word, tilde: false })), dir, tool === 'PowerShell', deps);
-}
-
 /** One call of a canonical ship command, from its words and dir. */
 function shipCall(words, base, ps, deps) {
   const w = words.map((x) => x.word);
@@ -2069,11 +2036,6 @@ export function latestApproval(transcriptPath, { answers: answersApprove = isApp
 /** The state file's side table: `"<uuid>|<verb>"` -> the tool_use_id of the call
  *  that spent it, so a later gated call can refund a spend whose call errored. */
 const IDS_KEY = '@ids';
-/** The side table of one-shot pins (#456): approval key -> the
- *  `host/owner/repo#branch` its one-shot calls read (looseShip), or null once
- *  one was unreadable or read another; a later lone canonical call for the
- *  pinned target binds the approval. */
-const PINS_KEY = '@pins';
 
 // gh's error when a merge went through and its --delete-branch cleanup failed
 // after it (a worktree holds the branch, #317): the ship happened, no refund.
@@ -2110,10 +2072,9 @@ function erroredCalls(transcriptPath, ids) {
 /** Keeps the newest 200 approval uuids, and their side-table ids. */
 function trimState(state) {
   const ids = state[IDS_KEY] || {};
-  const keys = Object.keys(state).filter((k) => k !== IDS_KEY && k !== PINS_KEY);
+  const keys = Object.keys(state).filter((k) => k !== IDS_KEY);
   for (const k of keys.slice(0, Math.max(0, keys.length - 200))) {
     delete state[k];
-    if (state[PINS_KEY]) delete state[PINS_KEY][k];
     for (const v of Object.keys(ids)) if (v.startsWith(`${k}|`)) delete ids[v];
   }
 }
@@ -2134,17 +2095,11 @@ function spends(state, uuid, verb, transcriptPath) {
 /** Has `verb` already been spent against approval `uuid`? Records it spent on
  *  first use, with the spending call's `toolUseId`. A prior spend whose call's
  *  tool_result errored is refunded first — the push never happened. Self-trims
- *  to the newest 200 approval uuids. `pinOf()` reads the call's target for
- *  the one-shot pin (#456): the first spend sets it, a later one that reads
- *  another target clears it. */
-function spend(uuid, verb, file, toolUseId, transcriptPath, pinOf = () => null) {
+ *  to the newest 200 approval uuids. */
+function spend(uuid, verb, file, toolUseId, transcriptPath) {
   const state = readState(file);
   const { entry, ids, idKey } = spends(state, uuid, verb, transcriptPath);
   if (entry.includes(verb)) return true;
-  const pins = state[PINS_KEY] || {};
-  const pin = pinOf();
-  pins[uuid] = !entry.length || pins[uuid] === pin ? pin : null;
-  state[PINS_KEY] = pins;
   state[uuid] = [...entry, verb];
   if (toolUseId) ids[idKey] = toolUseId;
   state[IDS_KEY] = ids;
@@ -2191,37 +2146,13 @@ function bind(state, uuid, entry, { target, use, verbs, last = use }, file, tool
   return null;
 }
 
-/** The binding a one-shot approval `key` takes on at a lone canonical call
- *  `ship` (#456), or null: its one-shot calls all read `ship`'s target, and
- *  none of them was a merge that stands (an errored spend is refunded first).
- *  A one-shot PR create carries over. Such a binding is never released: its
- *  one-shot calls shipped something. */
-function upgrade(state, key, ship, transcriptPath) {
-  const pins = state[PINS_KEY] || {};
-  if (typeof pins[key] !== 'string' || pins[key] !== ship.target) return null;
-  for (const v of [...state[key]]) {
-    const r = spends(state, key, v, transcriptPath);
-    state[key] = r.entry;
-    state[IDS_KEY] = r.ids;
-  }
-  const spent = state[key];
-  if (spent.includes('gh pr merge')) return null;
-  const ids = state[IDS_KEY] || {};
-  const next = { target: ship.target, calls: null };
-  if (spent.includes('gh pr create')) next.create = ids[`${key}|gh pr create`] || true;
-  for (const v of ['git push', 'gh pr create', 'gh pr merge']) delete ids[`${key}|${v}`];
-  delete pins[key];
-  return next;
-}
-
 /** 8. Approval `key`'s verdict on this gated call (`verbs`: one, or a canonical
  *  chain's): binds it when this is its first gated call and `readShip()`
  *  (canonicalShip, read only when needed) finds a canonical command, checks a
- *  bound approval's later calls, binds a one-shot approval at a canonical call
- *  for its pinned target (#456), and spends one-shot (main's per-verb `spend`)
+ *  bound approval's later calls, and spends one-shot (main's per-verb `spend`)
  *  otherwise. A binding whose every call errored is released first, so this
  *  call counts as a first. */
-function shipGate(key, verbs, readShip, pinOf, file, toolUseId, transcriptPath) {
+function shipGate(key, verbs, readShip, file, toolUseId, transcriptPath) {
   const state = readState(file);
   let entry = state[key];
   if (isBound(entry)) {
@@ -2236,42 +2167,64 @@ function shipGate(key, verbs, readShip, pinOf, file, toolUseId, transcriptPath) 
     const ship = readShip();
     if (!ship.why) return bind(state, key, entry ?? null, ship, file, toolUseId, transcriptPath);
     if (entry) return { lone: entry.target, why: ship.why };
-  } else if (Array.isArray(entry)) {
-    const ship = readShip();
-    const next = ship.why ? null : upgrade(state, key, ship, transcriptPath);
-    if (next) return bind(state, key, next, ship, file, toolUseId, transcriptPath);
   }
   // A chain is canonical, so a one-shot approval it can't bind has nothing to spend.
   if (verbs.length > 1) return { spent: verbs.join(' && ') };
-  return spend(key, verbs[0], file, toolUseId, transcriptPath, pinOf) ? { spent: verbs[0] } : null;
+  return spend(key, verbs[0], file, toolUseId, transcriptPath) ? { spent: verbs[0] } : null;
 }
 
-// A question led by a repo label, `<repo>:` or `<owner>/<repo>:` ("claude-config:
-// push, PR and merge?"), any case; a ship word is no repo.
-const REPO_LABEL = /^\s*(?:([a-z0-9][a-z0-9-]*)\/)?(?!(?:push|pr|merge|ship|land|commit)\s*:)([a-z0-9][a-z0-9._-]*)\s*:/i;
+// A question led by `<repo>:` or `<owner>/<repo>:` ("claude-config: push, PR and
+// merge?"), any case; a ship word is no repo.
+const REPO_LEAD = /^\s*(?:([a-z0-9][a-z0-9-]*)\/)?(?!(?:push|pr|merge|ship|land|commit)\s*:)([a-z0-9][a-z0-9._-]*)\s*:/i;
 
-/** 8. An answer's scope for a call on repo `slug` (#456): null when no question
- *  leads with a repo label (one binding over the whole answer, as before), else
- *  `{ name, answers }`: the answers to the questions whose label names the
- *  repo (an owner in the label must match), empty when none does. */
-function repoScope(answers, slug) {
-  const labelled = Object.keys(answers ?? {}).map((q) => [q, REPO_LABEL.exec(q)]).filter(([, m]) => m);
+/** Lowercased names of the git checkouts under the workspace root,
+ *  `<root>/<repo>` and `<root>/<domain>/<repo>`. */
+function workspaceRepos() {
+  const root = workspaceRoot();
+  const names = (dir) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((e) => !e.name.startsWith('.') && (e.isDirectory() || e.isSymbolicLink()))
+        .map((e) => e.name);
+    } catch {
+      return [];
+    }
+  };
+  const out = new Set();
+  for (const a of names(root)) {
+    if (existsSync(join(root, a, '.git'))) out.add(a.toLowerCase());
+    else for (const b of names(join(root, a))) if (existsSync(join(root, a, b, '.git'))) out.add(b.toLowerCase());
+  }
+  return out;
+}
+
+/** 8. An answer's scope for a call (#456): null when no question leads with a
+ *  repo label — `<owner>/<repo>:`, or `<repo>:` naming a checkout under the
+ *  workspace root, so "Approval:" is none — and one binding covers the whole
+ *  answer, as before; else `{ slug, name, answers }`: the call's repo
+ *  (`slugOf()`, null when unread) and the answers to the questions whose
+ *  label names it (an owner in the label must match). */
+function repoScope(answers, slugOf) {
+  const leads = Object.keys(answers ?? {}).map((q) => [q, REPO_LEAD.exec(q)]).filter(([, m]) => m);
+  if (!leads.length) return null;
+  const known = leads.some(([, m]) => !m[1]) ? workspaceRepos() : new Set();
+  const labelled = leads.filter(([, m]) => m[1] || known.has(m[2].toLowerCase()));
   if (!labelled.length) return null;
+  const slug = slugOf();
   const [, owner, name] = (slug ?? '').toLowerCase().split('/');
   const mine = labelled.filter(([, m]) => name && m[2].toLowerCase() === name && (!m[1] || m[1].toLowerCase() === owner));
-  return { name, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
+  return { slug, name, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
 }
 
 const askRemedy = (verb) =>
-  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps, or an && chain of them for one branch) binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge. Multi-repo: one question per repo, led by "<repo>:".`;
+  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps, or an && chain of them for one branch) binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge. Multi-repo: one question per repo, led by "<owner>/<repo>:" or a workspace checkout's "<repo>:".`;
 
 /** 8. git push / gh pr create / gh pr merge need an approving answer in the
  *  transcript: bound to one branch's ship when its first gated call is a
  *  canonical command (a lone call, or a chain for one branch), else spent once
- *  per verb until a canonical call for the branch those calls read binds it
- *  (#456). In an answer with repo-labelled questions, a call takes the
- *  answers whose label names its repo, under its own binding (repoScope). `transcriptPath`
- *  is read lazily — a non-gated command never touches disk here. `deps.prHead`
+ *  per verb. In an answer with repo-labelled questions, a call takes the
+ *  answers whose label names its repo, under its own binding (repoScope,
+ *  #456); one answer never binds both ways. `transcriptPath` is read lazily — a non-gated command never touches disk here. `deps.prHead`
  *  replaces gh's PR head lookup (tests). */
 export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateStateFile(), toolUseId = undefined, tool = null, deps = {}) {
   const verbs = gatedVerbs(raw, cwd, tool);
@@ -2286,8 +2239,6 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
     ship = s.why || same ? s : { why: `the guard reads it as ${verbs.join(', ')}, not ${read.join(', ')}` };
     return ship;
   };
-  let loose;
-  const targetOf = () => readShip().target ?? (loose ??= looseShip(raw, cwd, tool, deps)).target ?? null;
   if (verbs.length > 1 && readShip().why) {
     return `This command holds ${verbs.length} gated verbs (${verbs.join(', ')}) and is not a canonical chain for one branch (${readShip().why}) — run each gated verb in its own Bash call, or chain lone calls for one branch with && (\`git push -u <remote> <branch> && gh pr create …\`), so each is checked against the user's approval. Nothing was spent.`;
   }
@@ -2309,21 +2260,25 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
   }
 
   let key = record.uuid;
-  const labelled = record.answers && repoScope(record.answers, null);
-  const slug = labelled ? targetOf()?.split('#')[0] : undefined;
-  const scope = labelled && repoScope(record.answers, slug);
+  const scope = record.answers && repoScope(record.answers, () => readShip().target?.split('#')[0] ?? null);
   if (scope) {
-    if (!slug || !Object.keys(scope.answers).length) {
-      return `The approving prompt asks per repo and names no question for ${slug ?? `this call's repo (the guard could not read it: ${(loose ?? readShip()).why}; run the call on its own)`} — ${verb} needs an answer whose question leads with its repo name. Nothing was spent. ${askRemedy(verb)}`;
+    if (!scope.slug || !Object.keys(scope.answers).length) {
+      return `The approving prompt asks per repo and names no question for ${scope.slug ?? `this call's repo (the guard could not read it: ${readShip().why}; run the call on its own)`} — ${verb} needs an answer whose question leads with its repo name. Nothing was spent. ${askRemedy(verb)}`;
     }
     // A refusal on any of the repo's own questions wins.
     if (!isApproving(scope.answers) || Object.values(scope.answers).some((v) => denies(v, APPROVE_RE))) {
-      return `${verb} needs explicit user approval; the answer to the question naming ${slug} does not approve it. ${askRemedy(verb)}`;
+      return `${verb} needs explicit user approval; the answer to the question naming ${scope.slug} does not approve it. ${askRemedy(verb)}`;
     }
     // One binding per repo name: a same-named repo of another owner hits it.
     key = `${record.uuid}#${scope.name}`;
   }
-  const held = shipGate(key, verbs, readShip, targetOf, stateFile, toolUseId, transcriptPath);
+  // Labels read the workspace, which can change between calls: an answer
+  // already spent whole never also binds per repo, nor the reverse.
+  const spentKeys = Object.keys(readState(stateFile));
+  if (scope ? spentKeys.includes(record.uuid) : spentKeys.some((k) => k.startsWith(`${record.uuid}#`))) {
+    return `This approval already ships under ${scope ? 'the whole answer (no question named a known repo at its first call)' : 'its per-repo questions'}; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
+  }
+  const held = shipGate(key, verbs, readShip, stateFile, toolUseId, transcriptPath);
   if (held?.spent) return `${held.spent} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;
   if (held?.lone) {
     return `This approval covers ${held.lone}. After its first call, a push, PR create or merge under it must be a lone command — \`[cd <abs path> && ] git push [-u] <remote> <branch>\`, \`gh pr create … [--head <branch>]\`, \`gh pr merge <N|branch> …\`, optionally ending \`2>&1 | tail -N\`, or several of them for one branch joined by && — with no other steps (${held.why}). Run other steps in their own Bash call. Nothing was spent.`;

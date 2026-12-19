@@ -137,28 +137,28 @@ fixed false verdict; change them only with a test:
   neither). After that, every gated call under it must be a lone canonical
   command for that same target; anything else blocks with "Nothing was
   spent". If its first gated call is anything else, it stays one-shot as
-  before #305: `push`, `pr create` and `pr merge` once each. A one-shot call
-  pins the target its gated call reads as if run alone, but only when every
-  other step leaves that target alone (git add/commit/status/diff/log/fetch/
-  pull/…, `gh pr checks|view`, `gh run`, echo/tail/…; no GH_/GIT_ variable
-  set): a checkout, switch, script or config step pins nothing (#456). The
-  first canonical call for that pinned target then binds it (a one-shot PR
-  create carries over; a one-shot merge that stands never binds, and such a
-  binding is never released), so a CI-fix push after `cd … && git commit …
-  && git push …` passes. A command with more than one gated verb passes only
+  before #305: `push`, `pr create` and `pr merge` once each, and it never
+  binds — no step beside a gated call can be trusted to leave its target
+  alone (#456 review: `git stash branch`, a `.git/HEAD` write, `-c
+  core.fsmonitor`, `printf -v PATH` all move it), so a CI-fix push after
+  `cd … && git commit … && git push …` needs a new answer. A command with more than one gated verb passes only
   as a canonical chain (#456): CALLs joined by `&&` (PowerShell: or `;`),
   each read live before any runs, all shipping one target, a create and a
   merge at most once, a merge last (`git push -u origin b && gh pr create
   …`); any other is blocked unspent. A chain's binding is never released,
   and only its last call's create or merge is refunded when it errors: its
   earlier calls may have shipped. One AskUserQuestion with a question per
-  repo approves each repo on its own (#456): once any question leads with a
-  repo label, any case (`claude-config: push, PR and merge?`, or
-  `owner/repo:`), a call takes only the answers whose label names its repo
-  (a label's owner must match) and binds under `<uuid>#<repo name>`, so a
-  same-named repo of another owner hits that binding; a repo no label names
-  blocks, and a refusal on any of its own questions wins. With no label, the
-  answer binds once as before. Canonical means each call of
+  repo approves each repo on its own (#456): a question's lead is a repo
+  label when it is `owner/repo:` or, any case, names a git checkout under the
+  workspace root (`~/code/<repo>` or `~/code/<domain>/<repo>`:
+  `claude-config: push, PR and merge?`), so `Approval:` is none. Once any
+  question leads with a label, a call takes only the answers whose label
+  names its repo (a label's owner must match) and binds under
+  `<uuid>#<repo name>`, so a same-named repo of another owner hits that
+  binding; a repo no label names blocks, and so does a call whose repo the
+  guard can't read (not canonical); a refusal on any of its own questions
+  wins. With no label, the answer binds once as before; an answer spent
+  whole never also binds per repo, nor the reverse. Canonical means each call of
   the whole command is `[cd <abs path> && ] CALL [2>&1 | >/dev/null |
   2>/dev/null]* [| tail|head -N | -n N]` (PowerShell may use `;` after the
   cd), read by its own strict tokenizer: plain words, `'…'`, and `"…"` with
