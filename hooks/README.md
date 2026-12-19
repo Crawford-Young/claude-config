@@ -196,22 +196,30 @@ fixed false verdict; change them only with a test:
   the branch a chained `git push` sends, else the remote branch head; `gh pr
   merge` (`--auto` too) needs check runs on the PR head, every one finished
   with conclusion success, neutral or skipped (a running or red check blocks,
-  named), none older than 60 minutes, and a head not behind its base. A check
-  name that ran more than once (a workflow on both push and pull_request runs
-  each job once per event, in separate suites) is judged by its latest run —
-  latest `started_at`, else `completed_at`, else the larger id — so a
-  cancelled or stale run in the older suite doesn't block; a block on such a
-  name asks to re-run the workflow runs for both events. The
+  named), none older than 60 minutes, and a head not behind its base. Within
+  one check suite (a workflow run's re-run attempts share it) only the latest
+  run of a name counts. A name that ran in more than one suite (a workflow on
+  both push and pull_request, or two workflows with a job of that name) counts
+  in each: a red run — any conclusion but success, neutral, skipped or
+  cancelled — always blocks, and only a cancelled run, or one finished green
+  over 60 minutes ago, is passed over, when a later run of that name finished
+  green (not skipped) within the 60 minutes. Later means the later
+  `started_at` when both runs have one, else the larger id; a skipped run
+  never passes another over, in a suite or across them. A block on such a
+  name asks to re-run each workflow run that holds it. The
   guard reads that head before the command runs, so in `git push <r> <b> &&
   gh pr merge …` the pushed local commit must already be the PR head (a
   no-op push passes); otherwise it blocks: push alone, wait for CI to go
   green on the new head, then merge. Reads go through `gh api` (REST); a
   create or merge in a non-canonical command, and any state the guard can't
-  read, blocks — save non-gated steps after the last gated call, joined by
-  `&&` or `;` (`gh pr merge 12 --squash --delete-branch && git checkout main
-  && git pull`): they run once it is done, so readiness reads only the part
-  up to that call, which must be canonical. A step before the call, a pipe
-  into one, a background `&` or a `||` still blocks. A `gh pr create`/`merge`
+  read, blocks — save non-gated steps after a command's single gated call,
+  joined by `&&` or `;` (`gh pr merge 12 --squash --delete-branch && git
+  checkout main && git pull`): they run once it is done, so readiness reads
+  only the part up to that call, which must be canonical. A chain with more
+  than one gated call (a push plus a create or merge) gets no such cut: the
+  approval gate reads it as a whole, so trailing steps make it non-canonical
+  and it blocks unspent. A step before the call, a pipe into one, a
+  background `&` or a `||` still blocks. A `gh pr create`/`merge`
   with `--help` or `-h` (not a flag's value), read off the canonical
   tokenizer's words, reads nothing here; the approval gate reads it as
   before. A `--help` the tokenizer can't reach — after a `#` comment, a

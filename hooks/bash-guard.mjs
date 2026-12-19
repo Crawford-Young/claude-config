@@ -2364,42 +2364,60 @@ function createReady(calls, i, deps) {
   return `gh pr create would open a PR on ${at}, which has no qa.mjs PASS stamp in ${where}: run \`node ~/code/claude-config/scripts/qa.mjs <repo>\` on a clean tree at that commit`;
 }
 
-/** When check run `r` started (else completed), as ms, or NaN. */
-const runTime = (r) => {
-  const t = Date.parse(r?.started_at ?? '');
-  return Number.isFinite(t) ? t : Date.parse(r?.completed_at ?? '');
-};
-
-/** Is check run `a` newer than `b` (same name)? The later start, else
- *  completion; a run with no time yet is queued, so newest; else the larger id;
- *  a full tie keeps the one that isn't a finished green, so it fails closed. */
-function newerRun(a, b) {
-  const [ta, tb] = [runTime(a), runTime(b)];
+/** Did check run `a` start after `b`: by started_at when both have one, else by
+ *  id. Null when neither tells them apart. */
+function laterRun(a, b) {
+  const [ta, tb] = [Date.parse(a?.started_at ?? ''), Date.parse(b?.started_at ?? '')];
   if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta > tb;
-  if (Number.isFinite(ta) !== Number.isFinite(tb)) return !Number.isFinite(ta);
   if (typeof a?.id === 'number' && typeof b?.id === 'number' && a.id !== b.id) return a.id > b.id;
-  return a?.status !== 'completed' || !CHECK_GREEN.has(a?.conclusion);
+  return null;
 }
 
-/** A head's check runs as `{ current, twice }`: the latest run of each name (a
- *  workflow on both push and pull_request runs each job once per event, in
- *  separate suites, under one name), and the names that ran more than once. A
- *  run with no name stands alone. */
-function latestRuns(runs) {
-  const latest = new Map();
-  const twice = new Set();
+const skippedRun = (r) => r?.status === 'completed' && r?.conclusion === 'skipped';
+
+/** Does run `a` replace `b` as its suite's run of their name? A skipped run
+ *  never replaces one that isn't; else the later; a tie keeps the one that
+ *  isn't a finished green, so it fails closed. */
+function replacesInSuite(a, b) {
+  if (skippedRun(a) !== skippedRun(b)) return !skippedRun(a);
+  return laterRun(a, b) ?? (a?.status !== 'completed' || !CHECK_GREEN.has(a?.conclusion));
+}
+
+/** A head's check runs as `{ current, twice }`. Within one check suite (a
+ *  workflow run's re-run attempts share it) the latest run of each name counts.
+ *  Across suites (a workflow on both push and pull_request, or two workflows
+ *  with a job of one name) every suite's run counts, save a cancelled or stale
+ *  (finished green over CHECK_MAX_AGE_MS before `now`) one that a later run of
+ *  its name, finished green, not skipped and fresh, supersedes. A red run is
+ *  never superseded. `twice`: the names that ran in more than one suite. A run
+ *  with no name, or no suite, stands alone. */
+function latestRuns(runs, now) {
+  const age = (r) => now - Date.parse(r?.completed_at ?? r?.started_at ?? '');
+  const freshGreen = (r) => r?.status === 'completed' && CHECK_GREEN.has(r?.conclusion) && !skippedRun(r) && age(r) <= CHECK_MAX_AGE_MS;
+  const supersedable = (r) => r?.status === 'completed' && (r?.conclusion === 'cancelled' || (CHECK_GREEN.has(r?.conclusion) && age(r) > CHECK_MAX_AGE_MS));
+  const byName = new Map();
   for (const r of runs) {
-    const key = typeof r?.name === 'string' ? r.name : {};
-    const had = latest.get(key);
-    if (had) twice.add(key);
-    if (!had || newerRun(r, had)) latest.set(key, r);
+    const name = typeof r?.name === 'string' ? r.name : {};
+    const id = r?.check_suite?.id;
+    const suite = typeof id === 'number' || (typeof id === 'string' && id) ? id : {};
+    if (!byName.has(name)) byName.set(name, new Map());
+    const suites = byName.get(name);
+    const had = suites.get(suite);
+    if (!had || replacesInSuite(r, had)) suites.set(suite, r);
   }
-  return { current: [...latest.values()], twice };
+  const current = [];
+  const twice = new Set();
+  for (const [name, suites] of byName) {
+    const each = [...suites.values()];
+    if (each.length > 1) twice.add(name);
+    current.push(...each.filter((r) => !supersedable(r) || !each.some((s) => s !== r && freshGreen(s) && laterRun(s, r) === true)));
+  }
+  return { current, twice };
 }
 
 /** Why `gh pr merge` (call `i` of `calls`) may not merge, or null: its PR (by
  *  number, else the one open PR for its branch) needs check runs on its head,
- *  the latest of each name all finished green and none older than
+ *  every one latestRuns keeps finished green and none older than
  *  CHECK_MAX_AGE_MS, and a head not behind its base. The guard reads that head
  *  before the chain runs, so a push earlier in the chain must send the commit
  *  already there. */
@@ -2432,9 +2450,12 @@ function mergeReady(calls, i, deps) {
   if (!Array.isArray(runs) || typeof checks.total_count !== 'number' || runs.length < checks.total_count) return `the guard could not read every check run on PR #${n}'s head ${sha.slice(0, 12)} (gh api)`;
   if (!runs.length) return `PR #${n}'s head ${sha.slice(0, 12)} has no check runs: CI has not run on it (while Actions is off, every merge blocks — intended, #386)`;
   const now = (deps.now ?? Date.now)();
-  const { current, twice } = latestRuns(runs);
-  // A block on a name that ran in two suites asks for both re-runs.
-  const both = (rs) => (rs.some((r) => twice.has(r.name)) ? ` (${[...new Set(rs.filter((r) => twice.has(r.name)).map((r) => r.name))].join(', ')} ran once per event, push and pull_request, and only its latest run counts: re-run the workflow runs for both events)` : '');
+  const { current, twice } = latestRuns(runs, now);
+  // A block on a name that ran in more than one suite asks for each suite's re-run.
+  const both = (rs) => {
+    const names = [...new Set(rs.filter((r) => twice.has(r.name)).map((r) => r.name))];
+    return names.length ? ` (${names.join(', ')} ran in more than one check suite: re-run each workflow run that holds ${names.length > 1 ? 'one' : 'it'})` : '';
+  };
   let oldest = Infinity;
   for (const r of current) {
     const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');

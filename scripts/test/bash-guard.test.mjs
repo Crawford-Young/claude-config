@@ -3510,32 +3510,95 @@ test('#386: gh pr create --web is read, and still needs its stamp', () => {
   for (const cmd of ['gh pr create --web', 'gh pr create -w --base main']) assert.equal(shipReadyReason(cmd, dir, null, deps), null, cmd);
 });
 
-test('#386: a check name run in two suites (push and pull_request) is judged by its latest run', () => {
-  const dir = shipRepo();
+/** Check runs for the suite tests: `run(id, name, conclusion, startedMinsAgo, completedMinsAgo,
+ *  suite)`; a null time is absent, and a run with no suite stands in a suite of its own. */
+const suiteRun = (id, name, conclusion, s, e, suite) => ({
+  id,
+  name,
+  status: conclusion === null ? 'in_progress' : 'completed',
+  conclusion,
+  started_at: s === null ? null : typeof s === 'string' ? s : at(s),
+  completed_at: e === null ? null : at(e),
+  ...(suite === undefined ? {} : { check_suite: { id: suite } }),
+});
+function suiteMerge(dir) {
   const key = `repos/o/r/commits/${SHA_R}/check-runs?per_page=100`;
-  const run = (id, name, conclusion, s, e) => ({ id, name, status: 'completed', conclusion, started_at: s === null ? null : at(s), completed_at: e === null ? null : at(e) });
   const merge = (...runs) => shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, { [key]: { total_count: runs.length, check_runs: runs } })));
-  const both = (a, b) => [merge(a, b), merge(b, a)];
+  return (a, b) => [merge(a, b), merge(b, a)];
+}
+
+test('#386: a red check run is never superseded by a run of its name in another suite', () => {
+  const both = suiteMerge(shipRepo());
+  const run = suiteRun;
+  for (const [label, red, other] of [
+    ['a later skipped run', run(1, 'test', 'failure', 10, 5), run(2, 'test', 'skipped', 4, 4)],
+    ['a later green run with a smaller id', run(2, 'test', 'failure', 10, 5), run(1, 'test', 'success', 8, 2)],
+    ['a later green run', run(1, 'test', 'failure', 10, 5), run(2, 'test', 'success', 4, 1)],
+    ['a green run started in 2099', run(1, 'test', 'failure', 10, 5), run(2, 'test', 'success', '2099-01-01T00:00:00Z', 1)],
+    ['a later green run in a named suite', run(1, 'test', 'failure', 10, 5, 100), run(2, 'test', 'success', 4, 1, 200)],
+    ['a later green run from another workflow', run(1, 'test', 'failure', 10, 5, 100), run(9, 'test', 'success', 4, 1, 300)],
+  ]) {
+    for (const r of both(red, other)) {
+      assert.match(r || '', /did not pass: test \(failure\)/, label);
+      assert.match(r, /test ran in more than one check suite: re-run each workflow run that holds it/, label);
+      assert.doesNotMatch(r, /push and pull_request|both events/, label);
+    }
+  }
+  // Every conclusion that is neither green nor cancelled holds.
+  for (const c of ['timed_out', 'action_required', 'startup_failure', 'stale']) {
+    for (const r of both(run(1, 'test', c, 10, 5, 100), run(2, 'test', 'success', 4, 1, 200))) assert.match(r || '', new RegExp(`did not pass: test \\(${c}\\)`), c);
+  }
+});
+
+test('#386: within one check suite the latest attempt of a name counts, but a skipped one never does', () => {
+  const both = suiteMerge(shipRepo());
+  const run = suiteRun;
+  // A re-run attempt shares its suite: a green attempt after a red one passes.
+  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'success', 10, 5, 7))) assert.equal(r, null, 'a green re-run');
+  for (const r of both(run(2, 'test', 'success', 20, 15, 7), run(1, 'test', 'failure', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a red re-run');
+  // A skipped attempt supersedes nothing.
+  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', 'skipped', 10, 10, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a skipped re-run');
+  // A running attempt is the one that counts.
+  for (const r of both(run(1, 'test', 'failure', 20, 15, 7), run(2, 'test', null, 2, null, 7))) assert.match(r || '', /still running: test/, 'a running re-run');
+  // One suite is not "more than one check suite".
+  for (const r of both(run(2, 'test', 'success', 20, 15, 7), run(1, 'test', 'failure', 10, 5, 7))) assert.doesNotMatch(r, /more than one check suite/);
+  // A full tie keeps the red run.
+  for (const r of both(run(4, 'test', 'success', 10, 5, 7), run(4, 'test', 'failure', 10, 5, 7))) assert.match(r || '', /did not pass: test \(failure\)/, 'a full tie');
+});
+
+test('#386: a cancelled or stale run in another suite is superseded only by a later fresh green run', () => {
+  const dir = shipRepo();
+  const both = suiteMerge(dir);
+  const run = suiteRun;
   for (const r of both(run(1, 'checks', 'cancelled', 12, 11), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'a cancelled run in the older suite');
   for (const r of both(run(1, 'checks', 'success', 90, 80), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'a stale run in the older suite');
-  // No started_at: completed_at; no time apart: the larger id.
-  for (const r of both(run(1, 'checks', 'cancelled', null, 11), run(2, 'checks', 'success', null, 5))) assert.equal(r, null, 'by completed_at');
-  for (const r of both(run(1, 'checks', 'cancelled', 10, 5), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'by id');
-  for (const r of both(run(2, 'checks', 'cancelled', 10, 5), run(1, 'checks', 'success', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'by id');
-  // The latest run red, or every run stale: blocks, naming a re-run for both events.
+  for (const r of both(run(1, 'checks', 'success', 200, 190, 100), run(2, 'checks', 'neutral', 10, 5, 200))) assert.equal(r, null, 'a neutral run is green');
+  // Ordering: started_at when both runs have one, else the id -- never one run's start against
+  // the other's completion.
+  for (const r of both(run(1, 'checks', 'cancelled', null, 5), run(2, 'checks', 'success', 10, 2))) assert.equal(r, null, 'by id, not completed_at');
+  for (const r of both(run(2, 'checks', 'cancelled', null, 20), run(1, 'checks', 'success', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'by id, not completed_at');
+  for (const r of both(run(1, 'checks', 'cancelled', 10, 5), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'same start: by id');
+  for (const r of both(run(2, 'checks', 'cancelled', 10, 5), run(1, 'checks', 'success', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'same start: by id');
+  // A newer run that is red, skipped, stale or cancelled supersedes nothing.
   for (const r of both(run(1, 'checks', 'success', 12, 11), run(2, 'checks', 'failure', 10, 5))) {
     assert.match(r || '', /did not pass: checks \(failure\)/);
     assert.doesNotMatch(r, /success/);
-    assert.match(r, /re-run the workflow runs for both events/);
+    assert.match(r, /checks ran in more than one check suite: re-run each workflow run that holds it/);
   }
+  for (const r of both(run(1, 'checks', 'cancelled', 12, 11), run(2, 'checks', 'skipped', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'skipped');
+  for (const r of both(run(1, 'checks', 'success', 90, 80), run(2, 'checks', 'skipped', 10, 5))) assert.match(r || '', /older than 60 minutes \(the oldest ran 80 min ago\)/, 'skipped');
+  for (const r of both(run(1, 'checks', 'cancelled', 90, 80), run(2, 'checks', 'success', 75, 70))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'stale');
+  for (const r of both(run(1, 'checks', 'cancelled', 12, 11), run(2, 'checks', 'cancelled', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\), checks \(cancelled\)/, 'cancelled');
+  // Every run stale: each blocks, the oldest named.
   for (const r of both(run(1, 'checks', 'success', 90, 80), run(2, 'checks', 'success', 75, 70))) {
-    assert.match(r || '', /older than 60 minutes \(the oldest ran 70 min ago\)/);
-    assert.match(r, /re-run the workflow runs for both events/);
+    assert.match(r || '', /older than 60 minutes \(the oldest ran 80 min ago\)/);
+    assert.match(r, /checks ran in more than one check suite/);
   }
-  // Another name is judged on its own, and a lone run's block names no second event.
-  const lone = merge(run(1, 'checks', 'success', 10, 5), run(2, 'lint', 'failure', 10, 5));
+  // Another name is judged on its own, and a lone run's block names no other suite.
+  const key = `repos/o/r/commits/${SHA_R}/check-runs?per_page=100`;
+  const lone = shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, { [key]: { total_count: 2, check_runs: [run(1, 'checks', 'success', 10, 5), run(2, 'lint', 'failure', 10, 5)] } })));
   assert.match(lone || '', /did not pass: lint \(failure\)/);
-  assert.doesNotMatch(lone, /both events/);
+  assert.doesNotMatch(lone, /more than one check suite/);
 });
 
 test('#386: lib exports the full-SHA regex bash-guard reads with', async () => {
