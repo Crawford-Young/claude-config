@@ -252,7 +252,7 @@ test('namesIssue: a body trailer line (Refs #N, Closes #M, #N) names the issue; 
 });
 
 test('a commit naming the issue only in its body trailer is the unit\'s, and its files feed the diffstat and debt match', async () => {
-  const { parseUnit, unitCommits, commitChanges } = await import('../reflect-gather.mjs');
+  const { parseUnit, groupedCommits, commitChanges } = await import('../reflect-gather.mjs');
   const f = fixture();
   const when = '2026-10-04T09:00:00Z';
   const env = { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
@@ -265,7 +265,7 @@ test('a commit naming the issue only in its body trailer is the unit\'s, and its
   assert.match(r.stdout, /feat: unit work \(#7\)/);
   assert.match(r.stdout, /2 files changed/);
   assert.doesNotMatch(r.stdout, /no commits naming #7/);
-  const { commits, other } = unitCommits(f.repo, '2026-10-03T00:00:00Z', parseUnit('repo-7'));
+  const { commits, other } = groupedCommits(f.repo, '2026-10-03T00:00:00Z', [parseUnit('repo-7')]);
   assert.equal(other, 1, 'the (#8) commit stays out');
   assert.deepEqual(commitChanges(f.repo, commits).files.sort(), ['f.txt', 'h.txt'], 'the debt match runs over the trailer commit\'s files too');
 });
@@ -406,4 +406,19 @@ test('a batch director\'s debt section follows its agents\' commit files (#397)'
   const f = directorRepoFixture();
   const r = spawnHarness(cli, ['director_topic_batch-1-2', '--root', f.root, '--repo', f.repo]);
   assert.doesNotMatch(r.stdout, /no commits naming/, 'the debt section reads the union of the charges\' commits, not an empty set');
+});
+
+test('#436: a stray-window warning from audit reaches reflect-gather\'s stderr on a successful run', () => {
+  const dir = tempDir('reflect-gather-');
+  const proj = join(dir, 'projects', 'C--proj');
+  const sub = join(proj, 'w', 'subagents');
+  mkdirSync(sub, { recursive: true });
+  const say = (id, ts) => ({ type: 'assistant', uuid: `u-${id}`, requestId: id, timestamp: ts, sessionId: 'w',
+    message: { id: `m-${id}`, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 1 }, content: [] } });
+  writeFileSync(join(proj, 'w.jsonl'), lines(say('w1', '2026-11-16T10:00:00Z'), { type: 'custom-title', sessionId: 'w', customTitle: 'director_topic_batch-381-390' }));
+  writeFileSync(join(sub, 'agent-a01.jsonl'), lines(say('a1', '2026-11-16T10:00:30Z')));
+  writeFileSync(join(sub, 'agent-a01.meta.json'), JSON.stringify({ agentType: 'implementer', name: 'impl_issue_repo-401' }));
+  const r = spawnHarness(cli, ['director_topic_batch-381-390', '--root', join(dir, 'projects')]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /impl_issue_repo-401 is #401, outside batch 381-390 — window probably reused without a \/rename/);
 });

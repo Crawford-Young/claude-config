@@ -89,13 +89,6 @@ function windowCommits(repo, since) {
     .map((row) => { const [sha, subject, body] = row.split('\0'); return { sha, subject, body }; });
 }
 
-/** Commits of `repo` since `since`, split into those whose message names the unit's issue and a count of the rest. */
-export function unitCommits(repo, since, unit) {
-  const rows = windowCommits(repo, since);
-  const commits = rows.filter((c) => namesIssue(`${c.subject}\n${c.body}`, unit)).map(({ sha, subject }) => ({ sha, subject }));
-  return { commits, other: rows.length - commits.length };
-}
-
 /** The issue units among a gathered report's charge names, each { charge, prefix, issue }: the agents a
  *  topic-charged batch director ran (#397). The director's own key and any non-issue charge are no unit. */
 export function chargeUnits(names, ownKey) {
@@ -154,6 +147,7 @@ function main() {
     process.stderr.write(text);
     process.exit(code);
   }
+  if (audit.stderr) process.stderr.write(audit.stderr); // audit's warnings (#436 stray window) survive a clean run
   const report = JSON.parse(audit.stdout);
   const key = chargeKey(name); // audit's charge rows are keyed the same way
   const unit = report.names.find((g) => g.name === key);
