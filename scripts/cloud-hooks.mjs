@@ -3,6 +3,7 @@
  * cloud-hooks.mjs — wires context-gauge, subagent-budget and cloud-stop-guard into a cloud checkout (#473).
  *
  *   node scripts/cloud-hooks.mjs <repoDir> <hooksDir>
+ *   node scripts/cloud-hooks.mjs --stage <repoDir> <hooksDir>
  *
  * Why this file: hooks bind per checkout; a single-repo session reads the repo's own
  * .claude/settings.json (code.claude.com/docs/en/settings.md, settings in cloud sessions,
@@ -19,7 +20,7 @@
  * directory is not a git work tree, when a tracked file differs from HEAD (skip-worktree would hide
  * the edit), when the checkout is sparse (git clears skip-worktree there) or when the file is not
  * valid settings JSON. Once wired, an edit the session makes to a tracked file is hidden too:
- * docs/MIGRATION-cloud.md section 6 has the way out.
+ * `--stage` stages it without the hooks and CLOUD_ENV keys, and the working copy stays wired (#476).
  * Exit 0 on every outcome but a usage error: a broken bootstrap must not block a session.
  */
 
@@ -93,6 +94,32 @@ export function mergeHooks(settings, hooksDir) {
   return { settings: out, changed };
 }
 
+/**
+ * `settings` with what mergeHooks added taken out again → a new object: the wired hook entries
+ * (quoted or not), CLOUD_ENV keys still at the cloud value, and any hook group, event, `hooks` or
+ * `env` left empty that `base` (the committed file) did not have. Everything else is the session's.
+ */
+export function stripHooks(settings, hooksDir, base = {}) {
+  const out = structuredClone(settings);
+  if (isObject(out.env)) {
+    for (const [key, value] of Object.entries(CLOUD_ENV)) if (out.env[key] === value) delete out.env[key];
+    if (Object.keys(out.env).length === 0 && !isObject(base.env)) delete out.env;
+  }
+  if (isObject(out.hooks)) {
+    const ours = new Set(WIRING.flatMap(([, hook]) => [hookCommand(hooksDir, hook), legacyCommand(hooksDir, hook)]));
+    for (const [event, groups] of Object.entries(out.hooks)) {
+      if (!Array.isArray(groups)) continue;
+      const kept = groups
+        .map((g) => (isObject(g) && Array.isArray(g.hooks) ? { ...g, hooks: g.hooks.filter((h) => !ours.has(h?.command)) } : g))
+        .filter((g, i) => !(isObject(g) && Array.isArray(g.hooks) && g.hooks.length === 0 && groups[i].hooks.length > 0));
+      if (kept.length === 0 && !Array.isArray(base.hooks?.[event])) delete out.hooks[event];
+      else out.hooks[event] = kept;
+    }
+    if (Object.keys(out.hooks).length === 0 && !isObject(base.hooks)) delete out.hooks;
+  }
+  return out;
+}
+
 /** `text` of an exclude file with `line` appended → the new text, or null when it is already there. */
 export function addExcludeLine(text, line) {
   if (text.split(/\r?\n/).includes(line)) return null;
@@ -157,11 +184,46 @@ export function wireRepo(repoDir, hooksDir) {
   return { warn: false, message: `${file}: ${merged.changed ? 'hooks wired' : 'already wired'}${tracked && (hidden || merged.changed) ? ' (tracked; skip-worktree)' : ''}` };
 }
 
+/**
+ * Stage a hidden tracked settings.json without the hooks → { ok, message }. Writes the stripped
+ * file to the index only (hash-object + update-index --cacheinfo), so the working copy keeps the
+ * hooks, and re-marks skip-worktree so they stay out of `git status`.
+ */
+export function stageRepo(repoDir, hooksDir) {
+  const file = join(repoDir, SETTINGS_REL);
+  const hidden = git(repoDir, 'ls-files', '-v', '--', SETTINGS_REL).stdout?.startsWith('S ') === true;
+  if (!hidden || !existsSync(file)) return { ok: false, message: `${file} is not a tracked, hidden settings.json; stage it with git add` };
+  let stripped;
+  try {
+    const head = git(repoDir, 'show', `HEAD:${SETTINGS_REL}`);
+    const base = head.status === 0 ? JSON.parse(head.stdout) : {};
+    stripped = stripHooks(JSON.parse(readFileSync(file, 'utf8')), hooksDir, isObject(base) ? base : {});
+  } catch (e) {
+    return { ok: false, message: `${file}: ${e.message}; nothing staged` };
+  }
+  const blob = spawnSync('git', ['-C', repoDir, 'hash-object', '-w', '--stdin'], { encoding: 'utf8', input: `${JSON.stringify(stripped, null, 2)}\n` });
+  const sha = blob.status === 0 ? blob.stdout.trim() : '';
+  if (!sha || git(repoDir, 'update-index', '--cacheinfo', `100644,${sha},${SETTINGS_REL}`).status !== 0) {
+    return { ok: false, message: `${file}: git could not stage it; nothing staged` };
+  }
+  if (git(repoDir, 'update-index', '--skip-worktree', '--', SETTINGS_REL).status !== 0) {
+    return { ok: false, message: `${file}: staged, but skip-worktree could not be re-set; the hooks now show in git status` };
+  }
+  return { ok: true, message: `${file}: staged without the cloud hooks; the working copy keeps them` };
+}
+
 if (isMain(import.meta.url)) {
-  const [repoDir, hooksDir] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const stage = args[0] === '--stage';
+  const [repoDir, hooksDir] = stage ? args.slice(1) : args;
   if (!repoDir || !hooksDir) {
-    console.error('usage: node scripts/cloud-hooks.mjs <repoDir> <hooksDir>');
+    console.error('usage: node scripts/cloud-hooks.mjs [--stage] <repoDir> <hooksDir>');
     process.exit(2);
+  }
+  if (stage) {
+    const { ok, message } = stageRepo(repoDir, hooksDir);
+    (ok ? console.log : console.error)(`cloud-hooks: ${message}`);
+    process.exit(ok ? 0 : 1);
   }
   try {
     const { warn, message } = wireRepo(repoDir, hooksDir);
