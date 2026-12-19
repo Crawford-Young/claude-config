@@ -85,12 +85,21 @@ async function main() {
       log(`  FULL_LOG: ${logFile}`);
     } else {
       // All four coverage metrics, when the runner printed them — never quote fewer.
-      const cov = out.split(/\r?\n/).filter((l) => /(Statements|Branches|Functions|Lines)\s*[:|]/.test(l)).slice(0, 8);
-      for (const l of cov) log(`  ${l.trim()}`);
+      for (const l of coverageLines(out)) log(`  ${l}`);
     }
   }
   await lock.release();
   process.exit(failed === 0 ? 0 : 1);
+}
+
+/** A coverage summary line: istanbul's text-summary (`Statements   : 95.2% ( 100/105 )`) or its
+ *  text table's header and `All files` row. Anchored to the line start, so a test name holding
+ *  `Lines:` (`ok 981 - failLines: ...`) is not quoted as coverage (#499). */
+const COVERAGE_LINE = /^\s*(?:(?:Statements|Branches|Functions|Lines)\s*:\s*(?:[\d.]+|Unknown)%|File\s*\|.*%\s*Lines\s*\||All files\s*\|)/;
+
+/** The coverage lines of a green gate's output, trimmed, at most 8. */
+export function coverageLines(out) {
+  return out.split(/\r?\n/).filter((l) => COVERAGE_LINE.test(l)).slice(0, 8).map((l) => l.trim());
 }
 
 // ---- suite lock (#384) ---------------------------------------------------------------
