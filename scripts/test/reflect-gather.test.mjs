@@ -358,3 +358,52 @@ test('commitChanges lists a renamed file under its new path, so a debt issue nam
   assert.ok(files.includes('new.mjs'), `files: ${JSON.stringify(files)}`);
   assert.ok(!files.some((f) => f.includes('=>')), 'no rename arrows');
 });
+
+/** A batch director (topic charge) that ran agents charged to repo#1 and repo#2, and a repo holding their
+ *  commits plus an unrelated one in the same days (#397). */
+function directorRepoFixture() {
+  const dir = tempDir('reflect-gather-');
+  const proj = join(dir, 'projects', 'C--proj');
+  const sub = join(proj, 'd', 'subagents');
+  mkdirSync(sub, { recursive: true });
+  const say = (id, ts) => ({ type: 'assistant', uuid: `u-${id}`, requestId: id, timestamp: ts, sessionId: 'd',
+    message: { id: `m-${id}`, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 1 }, content: [] } });
+  writeFileSync(join(proj, 'd.jsonl'), lines(say('d1', '2026-10-05T10:00:00Z'), { type: 'custom-title', sessionId: 'd', customTitle: 'director_topic_batch-1-2' }));
+  for (const [file, n] of [['a01', 1], ['a02', 2]]) {
+    writeFileSync(join(sub, `agent-${file}.jsonl`), lines(say(`t${n}`, `2026-10-05T10:0${n}:00Z`)));
+    writeFileSync(join(sub, `agent-${file}.meta.json`), JSON.stringify({ agentType: 'implementer', name: `impl_issue_repo-${n}` }));
+  }
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  spawnSync('git', ['-C', repo, 'init', '-q']);
+  const commit = (file, msg, when) => {
+    const env = { ...process.env, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when };
+    writeFileSync(join(repo, file), 'x');
+    spawnSync('git', ['-C', repo, 'add', '.'], { env });
+    spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', msg], { env });
+  };
+  commit('one.txt', 'feat: first charge (#1)', '2026-10-05T11:00:00Z');
+  commit('two.txt', 'feat: second charge (#2)', '2026-10-05T12:00:00Z');
+  commit('other.txt', 'feat: another session\'s work (#99)', '2026-10-05T13:00:00Z');
+  return { root: join(dir, 'projects'), repo };
+}
+
+test('a batch director\'s repo activity lists only commits naming its agents\' issues, grouped per charge (#397)', () => {
+  const f = directorRepoFixture();
+  const r = spawnHarness(cli, ['director_topic_batch-1-2', '--root', f.root, '--repo', f.repo]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /#### issue_repo-1\n[0-9a-f]+ feat: first charge \(#1\)\n/);
+  assert.match(r.stdout, /#### issue_repo-2\n[0-9a-f]+ feat: second charge \(#2\)\n/);
+  assert.doesNotMatch(r.stdout, /another session's work/);
+  assert.match(r.stdout, /2 files changed/, 'the diffstat covers the two charges\' commits only');
+  assert.match(r.stdout, /\(1 other commit\(s\) in the window, naming none of the batch's issues\)/);
+});
+
+test('a batch director\'s debt section follows its agents\' commit files (#397)', async () => {
+  const { chargeUnits } = await import('../reflect-gather.mjs');
+  assert.deepEqual(chargeUnits(['topic_batch-1-2', 'issue_repo-1', 'issue_repo-2', 'topic_other'], 'topic_batch-1-2').map((u) => u.charge),
+    ['issue_repo-1', 'issue_repo-2'], 'the director\'s own key and topic charges are no unit');
+  const f = directorRepoFixture();
+  const r = spawnHarness(cli, ['director_topic_batch-1-2', '--root', f.root, '--repo', f.repo]);
+  assert.doesNotMatch(r.stdout, /no commits naming/, 'the debt section reads the union of the charges\' commits, not an empty set');
+});
