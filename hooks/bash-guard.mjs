@@ -91,9 +91,6 @@
 //      is blocked with no approval path (#419), and so is one whose endpoint
 //      the shell expands into either (#438); a GH_HOST counts as
 //      unreadable unless the target names its host.
-//  14. any command whose raw text names `qa-stamps`, any case (#386): the
-//      verdict stamps rule 8 ships on are written only by qa.mjs, through
-//      node fs, so no shell command needs to name their dir.
 //
 // Scoping (matters as much as the rules): commit-message payloads and heredoc
 // bodies not fed to an interpreter are stripped before any rule reads the
@@ -574,18 +571,12 @@ function gatePiped(cmds) {
   return cmds.some((g) => isGate(g) && masked(g));
 }
 
-/** The static rules (1-4, 12, 14) on one command. `tool` is the payload's
+/** The static rules (1-4, 12) on one command. `tool` is the payload's
  *  tool_name: only off Bash are `sc`/`ac` PowerShell's content-cmdlet aliases
  *  (in Git Bash, `sc` is Windows' sc.exe); null (no tool, as in a replay)
  *  reads them as aliases. It is also the shell the command is parsed in (newScope). */
 export function staticCheck(raw, cwd = null, tool = null) {
   if (!raw) return null;
-
-  // 14. the qa verdict stamps (#386): any command naming their dir, as raw
-  //     text — cheap, and a stamp has one writer, qa.mjs, through node fs.
-  if (/qa-stamps/i.test(raw)) {
-    return 'qa-stamps holds the qa verdict stamps bash-guard ships on; they are written only by `node scripts/qa.mjs` (a full run on a clean tree). No other command may name that dir — run qa.mjs instead (#386).';
-  }
 
   const cmd = scrub(raw);
 
@@ -1494,7 +1485,7 @@ const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9_][\w./-]*(?<![./])$/;
 const PR_URL = /^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const GH_REPO_ARG = /^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/;
 const CREATE_VALUE = new Set(['-t', '--title', '-b', '--body', '-F', '--body-file', '-B', '--base', '-H', '--head', '-R', '--repo', '-l', '--label', '-a', '--assignee', '-r', '--reviewer', '-m', '--milestone', '-p', '--project', '-T', '--template']);
-const CREATE_BOOL = new Set(['-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '--no-maintainer-edit']);
+const CREATE_BOOL = new Set(['-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '--no-maintainer-edit', '-w', '--web']);
 const MERGE_VALUE = new Set(['-R', '--repo', '-t', '--subject', '-b', '--body', '-F', '--body-file', '--match-head-commit', '-A', '--author-email']);
 const MERGE_BOOL = new Set(['-r', '--rebase', '-s', '--squash', '-m', '--merge', '-d', '--delete-branch', '--delete-branch=true', '--delete-branch=false', '--auto', '--disable-auto', '--admin']);
 // The long name a short gh flag the guard reads stands for.
@@ -1526,14 +1517,16 @@ function heredocSub(text, i) {
   }
 }
 
-/** The command as tokens — `{ word, tilde }`, `{ op }` (`&&`, `;`, `|`) or
- *  `{ redirect }` — or `{ why }` at the first thing outside the grammar.
+/** The command as tokens — `{ word, tilde }`, `{ op, at, end }` (`&&`, `;`,
+ *  `|`, at its index in the trimmed text) or `{ redirect }` — or `{ why,
+ *  tokens }` at the first thing outside the grammar, with the tokens before it.
  *  `tilde` marks a word led by an unquoted `~` (home). `ps`: PowerShell's
  *  quoting rules. */
 function shipTokens(raw, ps) {
   const text = raw.replace(/\s+$/, '');
-  if (ps && /[\u2018-\u201f]/.test(text)) return { why: 'it holds a Unicode quote, which PowerShell reads as a quote' };
   const tokens = [];
+  const fail = (why) => ({ why, tokens });
+  if (ps && /[\u2018-\u201f]/.test(text)) return fail('it holds a Unicode quote, which PowerShell reads as a quote');
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -1543,7 +1536,7 @@ function shipTokens(raw, ps) {
     }
     if (text.startsWith('&&', i) || c === ';' || (c === '|' && text[i + 1] !== '|')) {
       const op = c === '&' ? '&&' : c;
-      tokens.push({ op });
+      tokens.push({ op, at: i, end: i + op.length });
       i += op.length;
       continue;
     }
@@ -1553,7 +1546,7 @@ function shipTokens(raw, ps) {
       i += redirect[0].length;
       continue;
     }
-    if (SHIP_STOP.test(c)) return { why: `it holds ${c === '\n' || c === '\r' ? 'a newline' : `"${c}"`} outside quotes` };
+    if (SHIP_STOP.test(c)) return fail(`it holds ${c === '\n' || c === '\r' ? 'a newline' : `"${c}"`} outside quotes`);
     const start = i;
     let word = '';
     while (i < text.length && !SHIP_STOP.test(text[i])) {
@@ -1563,7 +1556,7 @@ function shipTokens(raw, ps) {
         let j = i + 1;
         for (;;) {
           const k = text.indexOf("'", j);
-          if (k < 0) return { why: 'it has an unclosed quote' };
+          if (k < 0) return fail('it has an unclosed quote');
           word += text.slice(j, k);
           if (ps && text[k + 1] === "'") {
             word += "'";
@@ -1576,7 +1569,7 @@ function shipTokens(raw, ps) {
       } else if (ch === '"') {
         const sub = !ps && heredocSub(text, i);
         if (sub) {
-          if (sub.why) return sub;
+          if (sub.why) return fail(sub.why);
           i = sub.end;
           word += OPAQUE;
           continue;
@@ -1586,8 +1579,8 @@ function shipTokens(raw, ps) {
         let j = i + 1;
         for (;;) {
           const q = text[j];
-          if (q === undefined) return { why: 'it has an unclosed quote' };
-          if (q === '$' || q === '`') return { why: `it holds ${q} inside double quotes` };
+          if (q === undefined) return fail('it has an unclosed quote');
+          if (q === '$' || q === '`') return fail(`it holds ${q} inside double quotes`);
           if (q === '"' && !(ps && text[j + 1] === '"')) break;
           if (q === '"' || (!ps && q === '\\' && /["\\\n]/.test(text[j + 1] ?? ''))) {
             if (text[j + 1] !== '\n') word += text[j + 1];
@@ -1599,19 +1592,19 @@ function shipTokens(raw, ps) {
         }
         i = j + 1;
       } else if (SHIP_CHAR.test(ch) || (ps && ch === '\\') || (ch === '~' && i === start && /^(?:[/ \t;&|]|$)/.test(text[i + 1] ?? ''))) {
-        if (ps && ch === '@' && i === start) return { why: 'it holds a PowerShell splat (@)' };
+        if (ps && ch === '@' && i === start) return fail('it holds a PowerShell splat (@)');
         word += ch;
         i++;
       } else {
-        return { why: `it holds "${ch}" outside quotes` };
+        return fail(`it holds "${ch}" outside quotes`);
       }
     }
-    if (ps && word === '--%') return { why: "it holds PowerShell's --% stop-parsing token" };
+    if (ps && word === '--%') return fail("it holds PowerShell's --% stop-parsing token");
     // PowerShell 5.1 drops an empty argument to a native command and re-splits
     // one holding a quote, or a backslash with a space: git or gh would read
     // other args than these.
     if (ps && (word === '' || word.includes('"') || (/\s/.test(word) && word.includes('\\')))) {
-      return { why: 'it holds an empty or quote-bearing argument, which PowerShell 5.1 passes to git or gh re-split' };
+      return fail('it holds an empty or quote-bearing argument, which PowerShell 5.1 passes to git or gh re-split');
     }
     tokens.push({ word, tilde: text[start] === '~' });
   }
@@ -2371,11 +2364,45 @@ function createReady(calls, i, deps) {
   return `gh pr create would open a PR on ${at}, which has no qa.mjs PASS stamp in ${where}: run \`node ~/code/claude-config/scripts/qa.mjs <repo>\` on a clean tree at that commit`;
 }
 
+/** When check run `r` started (else completed), as ms, or NaN. */
+const runTime = (r) => {
+  const t = Date.parse(r?.started_at ?? '');
+  return Number.isFinite(t) ? t : Date.parse(r?.completed_at ?? '');
+};
+
+/** Is check run `a` newer than `b` (same name)? The later start, else
+ *  completion; a run with no time yet is queued, so newest; else the larger id;
+ *  a full tie keeps the one that isn't a finished green, so it fails closed. */
+function newerRun(a, b) {
+  const [ta, tb] = [runTime(a), runTime(b)];
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta > tb;
+  if (Number.isFinite(ta) !== Number.isFinite(tb)) return !Number.isFinite(ta);
+  if (typeof a?.id === 'number' && typeof b?.id === 'number' && a.id !== b.id) return a.id > b.id;
+  return a?.status !== 'completed' || !CHECK_GREEN.has(a?.conclusion);
+}
+
+/** A head's check runs as `{ current, twice }`: the latest run of each name (a
+ *  workflow on both push and pull_request runs each job once per event, in
+ *  separate suites, under one name), and the names that ran more than once. A
+ *  run with no name stands alone. */
+function latestRuns(runs) {
+  const latest = new Map();
+  const twice = new Set();
+  for (const r of runs) {
+    const key = typeof r?.name === 'string' ? r.name : {};
+    const had = latest.get(key);
+    if (had) twice.add(key);
+    if (!had || newerRun(r, had)) latest.set(key, r);
+  }
+  return { current: [...latest.values()], twice };
+}
+
 /** Why `gh pr merge` (call `i` of `calls`) may not merge, or null: its PR (by
  *  number, else the one open PR for its branch) needs check runs on its head,
- *  all finished green and none older than CHECK_MAX_AGE_MS, and a head not
- *  behind its base. The guard reads that head before the chain runs, so a push
- *  earlier in the chain must send the commit already there. */
+ *  the latest of each name all finished green and none older than
+ *  CHECK_MAX_AGE_MS, and a head not behind its base. The guard reads that head
+ *  before the chain runs, so a push earlier in the chain must send the commit
+ *  already there. */
 function mergeReady(calls, i, deps) {
   const c = calls[i];
   const api = apiOf(c.slug, deps);
@@ -2405,17 +2432,23 @@ function mergeReady(calls, i, deps) {
   if (!Array.isArray(runs) || typeof checks.total_count !== 'number' || runs.length < checks.total_count) return `the guard could not read every check run on PR #${n}'s head ${sha.slice(0, 12)} (gh api)`;
   if (!runs.length) return `PR #${n}'s head ${sha.slice(0, 12)} has no check runs: CI has not run on it (while Actions is off, every merge blocks — intended, #386)`;
   const now = (deps.now ?? Date.now)();
+  const { current, twice } = latestRuns(runs);
+  // A block on a name that ran in two suites asks for both re-runs.
+  const both = (rs) => (rs.some((r) => twice.has(r.name)) ? ` (${[...new Set(rs.filter((r) => twice.has(r.name)).map((r) => r.name))].join(', ')} ran once per event, push and pull_request, and only its latest run counts: re-run the workflow runs for both events)` : '');
   let oldest = Infinity;
-  for (const r of runs) {
+  for (const r of current) {
     const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');
     if (!Number.isFinite(t)) return `the guard could not read when check ${r?.name ?? '?'} on PR #${n} ran (gh api)`;
     oldest = Math.min(oldest, t);
   }
-  const busy = runs.filter((r) => r.status !== 'completed');
+  const busy = current.filter((r) => r.status !== 'completed');
   if (busy.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks still running: ${busy.map((r) => r.name ?? '?').join(', ')}. Wait for them to finish green, then merge`;
-  const red = runs.filter((r) => !CHECK_GREEN.has(r.conclusion));
-  if (red.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks that did not pass: ${red.map((r) => `${r.name ?? '?'} (${r.conclusion ?? 'no conclusion'})`).join(', ')}. Fix them, push, and merge once CI is green`;
-  if (now - oldest > CHECK_MAX_AGE_MS) return `PR #${n}'s checks are older than 60 minutes (the oldest ran ${Math.round((now - oldest) / 60_000)} min ago): re-run them, so the green is today's`;
+  const red = current.filter((r) => !CHECK_GREEN.has(r.conclusion));
+  if (red.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks that did not pass: ${red.map((r) => `${r.name ?? '?'} (${r.conclusion ?? 'no conclusion'})`).join(', ')}. Fix them, push, and merge once CI is green${both(red)}`;
+  if (now - oldest > CHECK_MAX_AGE_MS) {
+    const stale = current.filter((r) => now - Date.parse(r.completed_at ?? r.started_at) > CHECK_MAX_AGE_MS);
+    return `PR #${n}'s checks are older than 60 minutes (the oldest ran ${Math.round((now - oldest) / 60_000)} min ago): re-run them, so the green is today's${both(stale)}`;
+  }
   const cmp = api.get(`compare/${base}...${sha}`);
   if (typeof cmp?.behind_by !== 'number') return `the guard could not compare PR #${n}'s head with ${base} (gh api)`;
   if (cmp.behind_by > 0) return `PR #${n}'s head is ${cmp.behind_by} commits behind ${base}: update the branch, and merge once CI is green on it`;
@@ -2438,10 +2471,45 @@ function asksHelp(action, args) {
   return false;
 }
 
+/** Is every `gh pr create`/`merge` in `raw` — `n` of them — a help call, read
+ *  off the canonical tokenizer's words? A command it can't lex is not: a
+ *  `# --help` is a shell comment gh never sees. */
+function helpOnly(raw, tool, n) {
+  const lexed = shipTokens(String(raw ?? ''), tool === 'PowerShell');
+  if (lexed.why) return false;
+  const calls = [[]];
+  for (const t of lexed.tokens) {
+    if (t.op) calls.push([]);
+    else if (t.word !== undefined) calls.at(-1).push(t.word);
+  }
+  const pr = calls
+    .filter((w) => w[0] === 'gh')
+    .map((w) => {
+      const nonFlag = w.slice(1).filter((a, i, all) => !a.startsWith('-') && !/^(?:-R|--repo)$/.test(all[i - 1]));
+      return { sub: nonFlag[0], action: nonFlag[1], args: w.slice(1) };
+    })
+    .filter((c) => c.sub === 'pr' && (c.action === 'create' || c.action === 'merge'));
+  return pr.length === n && pr.every((c) => asksHelp(c.action, c.args));
+}
+
+/** shipCalls on `raw` up to its last gated call, when only non-gated steps
+ *  follow that call after a `&&` or `;`: they run once it is done, so they
+ *  can't change what it ships. Null when no such cut reads. */
+function shipHead(raw, cwd, tool, deps) {
+  const text = String(raw ?? '');
+  for (const t of shipTokens(text, tool === 'PowerShell').tokens) {
+    if ((t.op !== '&&' && t.op !== ';') || gatedVerbs(text.slice(t.end), cwd, tool).length) continue;
+    const head = shipCalls(text.slice(0, t.at), cwd, tool, deps);
+    return head.why ? null : head;
+  }
+  return null;
+}
+
 /** 8. Why a `gh pr create` or `gh pr merge` in `raw` may not ship yet (#386), or
  *  null; a lone push, `--disable-auto`, a `--help`/`-h` call and every non-gated
- *  command read nothing. Runs before the approval check, so a block never
- *  spends an approval.
+ *  command read nothing. Non-gated steps after the last gated call are let
+ *  through (shipHead); anything before it must be canonical. Runs before the
+ *  approval check, so a block never spends an approval.
  *  `deps`: `ghApi(host, path)` (default `gh api`), `now()`, `stamp(dir, sha)`
  *  and canonicalShip's `prHead`. */
 export function shipReadyReason(raw, cwd, tool = null, deps = {}) {
@@ -2449,9 +2517,9 @@ export function shipReadyReason(raw, cwd, tool = null, deps = {}) {
   const prVerbs = verbs.filter((v) => v !== 'git push');
   if (!prVerbs.length) return null;
   // Help ships nothing; the approval gate still reads it as main does.
-  const prCalls = ghCalls(scrub(raw), cwd, tool).filter((c) => c.sub === 'pr' && (c.action === 'create' || c.action === 'merge'));
-  if (prCalls.every((c) => asksHelp(c.action, c.args))) return null;
-  const read = shipCalls(raw, cwd, tool, deps);
+  if (helpOnly(raw, tool, prVerbs.length)) return null;
+  let read = shipCalls(raw, cwd, tool, deps);
+  if (read.why) read = shipHead(raw, cwd, tool, deps) ?? read;
   const seen = read.calls?.map((c) => c.verb).sort().join() ?? '';
   const why = read.why ?? (seen === [...verbs].sort().join() ? null : `the guard reads it as ${verbs.join(', ')}`);
   // pushGateReason blocks every such multi-verb command unspent, in its own words.

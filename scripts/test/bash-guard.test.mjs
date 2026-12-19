@@ -2560,7 +2560,7 @@ test('#305: canonicalShip rejects every shape outside its grammar', () => {
     'git -c a.b=c push origin feat/x',
     'env git push origin feat/x',
     'git status',
-    'gh pr create --web',
+    'gh pr create --editor',
     'gh pr create --fill extra',
     'gh pr create --body-file -',
     'gh pr create --head evil:feat/x',
@@ -3204,8 +3204,11 @@ test('#456 piped JSON through the real hook: each shape', () => {
   const unread = hook(`cd ${a} && git push origin feat/x && git pull`, h, 't0');
   assert.equal(unread.status, 2, 'a call whose repo the guard cannot read is not routed to a question');
   assert.match(unread.stderr, /names no question for this call's repo/);
-  // #386: such a merge blocks earlier, on the commit it ships, and spends nothing either.
-  assert.match(hook(`cd ${a} && gh pr merge feat/x --squash && git pull`, h, 't0b').stderr, /can't read which commit or PR/);
+  // #386: readiness reads such a merge up to the call (the pull runs after it), and the
+  // per-repo approval still can't route the whole command: blocked, nothing spent.
+  const tailed = hook(`cd ${a} && gh pr merge feat/x --squash && git pull`, h, 't0b');
+  assert.equal(tailed.status, 2);
+  assert.match(tailed.stderr, /names no question for this call's repo/);
   assert.equal(hook('gh pr merge feat/x --squash', a, 't1').status, 0, 'box 3 alpha merge');
   assert.equal(hook('git push -u origin feat/y', b, 't2').status, 0, 'box 3 beta push');
   assert.equal(hook('gh pr merge feat/y --squash', b, 't3').status, 0, 'S2c beta merge');
@@ -3432,6 +3435,109 @@ test('#386: a --help or -h create or merge reads nothing and passes ship readine
   assert.match(shipReadyReason('gh pr merge 12 --unknown -h', dir, null, readyDeps(zero)) || '', /can't read which/, 'an unknown flag before it may take it as its value');
 });
 
+test('#386: a --help or -h in a shell comment asks for no help: the call is read and blocks', () => {
+  const dir = shipRepo();
+  const fwd = dir.replaceAll('\\', '/');
+  for (const [cmd, tool] of [
+    ['gh pr merge 12 --squash # --help', 'Bash'],
+    ['gh pr merge 12 --squash # -h', 'Bash'],
+    ['gh pr merge 12 --squash #-h', 'Bash'],
+    ['gh pr merge 12 --squash\t#\t--help', 'Bash'],
+    [`cd ${fwd} && gh pr merge 12 -R o/r --squash # --help`, 'Bash'],
+    ['gh pr merge 12 --squash # --help', 'PowerShell'],
+    ['gh pr create --fill # --help', 'Bash'],
+    ['gh pr create --fill #--help', 'Bash'],
+    ['gh pr create --title t --body "$(cat <<\'EOF\'\nx\nEOF\n)" # --help', 'Bash'],
+  ]) {
+    assert.match(shipReadyReason(cmd, dir, tool, noReads) || '', /can't read which commit/, `${tool}: ${JSON.stringify(cmd)}`);
+  }
+  // A --help inside a quoted body is data, not gh's flag.
+  assert.match(shipReadyReason('gh pr create --title t --body "see\n--help\nhere"', dir, null, readyDeps(prApi(headSha(dir)))) || '', /no qa\.mjs PASS stamp/);
+  // Through the real hook, under an approval: the comment form blocks, the real --help passes.
+  const h = tmpHome();
+  const r = namedRepo(h, 'r', 'feat/x');
+  writeFileSync(join(h, '.claude', 'ship-api-stub.json'), JSON.stringify(prApi(headSha(r), { [`repos/o/r/commits/${headSha(r)}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] } })));
+  const hook = pipedShip(h, answeredAll({ 'Ship?': 'Push, PR and merge' }));
+  const commented = hook('gh pr merge 12 --squash # --help', r, 'k1');
+  assert.equal(commented.status, 2, commented.stderr);
+  assert.match(commented.stderr, /can't read which commit/);
+  assert.equal(hook('gh pr merge 12 --squash --help', r, 'k2').status, 0);
+});
+
+test('#386: non-gated steps after the last gated call pass, and readiness still reads the call', () => {
+  const dir = shipRepo();
+  const zero = prApi(SHA_R, { [`repos/o/r/commits/${SHA_R}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] } });
+  for (const [cmd, tool] of [
+    ['gh pr merge 12 --squash --delete-branch && git checkout main && git pull', null],
+    ['gh pr merge 12 --squash --delete-branch; git pull', null],
+    ['gh pr merge 12 --squash; git log -1 --format="$(echo %H)"', null],
+    ['gh pr merge 12 --squash --delete-branch; git pull', 'PowerShell'],
+  ]) {
+    assert.equal(shipReadyReason(cmd, dir, tool, readyDeps(prApi(SHA_R))), null, cmd);
+    assert.match(shipReadyReason(cmd, dir, tool, readyDeps(zero)) || '', /no check runs/, `${cmd}: the merge is still checked`);
+  }
+  // A create with steps after it still needs its stamp.
+  const create = 'gh pr create --fill && git checkout main';
+  assert.match(shipReadyReason(create, dir, null, readyDeps(prApi(headSha(dir)))) || '', /no qa\.mjs PASS stamp/);
+  stampQa(dir);
+  assert.equal(shipReadyReason(create, dir, null, readyDeps(prApi(headSha(dir)))), null);
+  // A step before the call, or one that runs alongside it or only on its failure, still blocks.
+  for (const cmd of [
+    'git checkout feat/x && gh pr merge 12 --squash && git pull',
+    'gh pr merge 12 --squash | git pull',
+    'gh pr merge 12 --squash & git pull',
+    'gh pr merge 12 --squash || git pull',
+    'gh pr merge 12 --squash\ngit pull',
+  ]) {
+    assert.match(shipReadyReason(cmd, dir, null, readyDeps(prApi(SHA_R))) || '', /can't read which commit/, JSON.stringify(cmd));
+  }
+  // Through the real hook, under an approval.
+  const h = tmpHome();
+  const r = namedRepo(h, 'r', 'feat/x');
+  shipStub(h, [r]);
+  const hook = pipedShip(h, answeredAll({ 'Ship?': 'Push, PR and merge' }));
+  const merged = hook('gh pr merge 12 --squash --delete-branch && git checkout main && git pull', r, 'k1');
+  assert.equal(merged.status, 0, merged.stderr);
+});
+
+test('#386: gh pr create --web is read, and still needs its stamp', () => {
+  const dir = shipRepo();
+  const deps = readyDeps(prApi(headSha(dir)));
+  for (const cmd of ['gh pr create --web', 'gh pr create -w --base main']) {
+    assert.match(shipReadyReason(cmd, dir, null, deps) || '', /no qa\.mjs PASS stamp/, cmd);
+  }
+  stampQa(dir);
+  for (const cmd of ['gh pr create --web', 'gh pr create -w --base main']) assert.equal(shipReadyReason(cmd, dir, null, deps), null, cmd);
+});
+
+test('#386: a check name run in two suites (push and pull_request) is judged by its latest run', () => {
+  const dir = shipRepo();
+  const key = `repos/o/r/commits/${SHA_R}/check-runs?per_page=100`;
+  const run = (id, name, conclusion, s, e) => ({ id, name, status: 'completed', conclusion, started_at: s === null ? null : at(s), completed_at: e === null ? null : at(e) });
+  const merge = (...runs) => shipReadyReason('gh pr merge 12 --squash', dir, null, readyDeps(prApi(SHA_R, { [key]: { total_count: runs.length, check_runs: runs } })));
+  const both = (a, b) => [merge(a, b), merge(b, a)];
+  for (const r of both(run(1, 'checks', 'cancelled', 12, 11), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'a cancelled run in the older suite');
+  for (const r of both(run(1, 'checks', 'success', 90, 80), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'a stale run in the older suite');
+  // No started_at: completed_at; no time apart: the larger id.
+  for (const r of both(run(1, 'checks', 'cancelled', null, 11), run(2, 'checks', 'success', null, 5))) assert.equal(r, null, 'by completed_at');
+  for (const r of both(run(1, 'checks', 'cancelled', 10, 5), run(2, 'checks', 'success', 10, 5))) assert.equal(r, null, 'by id');
+  for (const r of both(run(2, 'checks', 'cancelled', 10, 5), run(1, 'checks', 'success', 10, 5))) assert.match(r || '', /did not pass: checks \(cancelled\)/, 'by id');
+  // The latest run red, or every run stale: blocks, naming a re-run for both events.
+  for (const r of both(run(1, 'checks', 'success', 12, 11), run(2, 'checks', 'failure', 10, 5))) {
+    assert.match(r || '', /did not pass: checks \(failure\)/);
+    assert.doesNotMatch(r, /success/);
+    assert.match(r, /re-run the workflow runs for both events/);
+  }
+  for (const r of both(run(1, 'checks', 'success', 90, 80), run(2, 'checks', 'success', 75, 70))) {
+    assert.match(r || '', /older than 60 minutes \(the oldest ran 70 min ago\)/);
+    assert.match(r, /re-run the workflow runs for both events/);
+  }
+  // Another name is judged on its own, and a lone run's block names no second event.
+  const lone = merge(run(1, 'checks', 'success', 10, 5), run(2, 'lint', 'failure', 10, 5));
+  assert.match(lone || '', /did not pass: lint \(failure\)/);
+  assert.doesNotMatch(lone, /both events/);
+});
+
 test('#386: lib exports the full-SHA regex bash-guard reads with', async () => {
   const lib = await import('../lib.mjs');
   assert.ok(lib.FULL_SHA instanceof RegExp);
@@ -3442,24 +3548,21 @@ test('#386: lib exports the full-SHA regex bash-guard reads with', async () => {
   assert.match(src, /import \{[^}]*\bFULL_SHA\b[^}]*\} from '\.\.\/scripts\/lib\.mjs'/);
 });
 
-test('#386 rule 14: a command naming the stamp dir blocks; only qa.mjs writes a stamp', () => {
+test('#386: a command that only names the stamp dir passes (no raw-text qa-stamps rule)', () => {
+  // A raw-text match blocked greps, commit messages and gh api comment bodies, while quoting
+  // or the Write tool got past it: no rule reads the dir's name.
   const cases = [
-    ['echo {} > .git/qa-stamps/abc.json', 'Bash'],
-    ['mkdir -p "$(git rev-parse --git-common-dir)/qa-stamps"', 'Bash'],
-    ["Set-Content .git/qa-stamps/x.json '{}'", 'PowerShell'],
-    ['cp x .git/QA-Stamps/y.json', 'Bash'],
-    ['git commit -m "touch qa-stamps"', 'Bash'],
-    ["node -e 'require(\"fs\").writeFileSync(\".git/qa-stamps/a.json\", \"{}\")'", 'Bash'],
+    ['git commit -m "fix(#386): read qa-stamps from the common dir"', 'Bash'],
+    ['grep -rn qa-stamps scripts hooks', 'Bash'],
+    ['git log --grep qa-stamps --oneline', 'Bash'],
+    ['ls .git/qa-stamps', 'Bash'],
+    ['cat .git/qa-stamps/abc.json', 'Bash'],
+    ["gh api repos/o/r/issues/386/comments -f body='replay: qa-stamps read 12 times'", 'Bash'],
+    ['Get-ChildItem .git/qa-stamps', 'PowerShell'],
   ];
-  for (const [cmd, tool] of cases) {
-    assert.match(staticCheck(cmd, null, tool) || '', /written only by `node scripts\/qa\.mjs`/, cmd);
-  }
-  for (const cmd of ['node scripts/qa.mjs .', 'node ~/code/claude-config/scripts/qa.mjs /work/r', 'node scripts/qa.mjs . --gate test']) {
-    assert.equal(staticCheck(cmd, null, 'Bash'), null, cmd);
-  }
+  for (const [cmd, tool] of cases) assert.equal(staticCheck(cmd, null, tool), null, cmd);
   const h = tmpHome();
-  assert.equal(hookRc('echo x > .git/qa-stamps/a.json', h, 'Bash', h), 2);
-  assert.equal(hookRc('node scripts/qa.mjs .', h, 'Bash', h), 0);
+  assert.equal(hookRc('grep -rn qa-stamps scripts', h, 'Bash', h), 0);
 });
 
 test('#386: gh pr merge blocks a head behind its base', () => {
