@@ -326,3 +326,44 @@ test('--json time.agentRuns entries carry the model of the run\'s most-used mode
     'aunnamed1': 'claude-sonnet-5',
   });
 });
+
+/** The #422 shape: a director window titled for batch A that goes on to run batch B's agents. */
+function retitleFixture({ retitled }) {
+  const root = tempDir('audit-cli-');
+  const proj = join(root, 'C--proj');
+  const sub = join(proj, 'd', 'subagents');
+  mkdirSync(sub, { recursive: true });
+  const say = (id, ts) => ({ type: 'assistant', uuid: `u-${id}`, requestId: id, timestamp: ts, sessionId: 'd',
+    message: { id: `m-${id}`, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 1 }, content: [] } });
+  const title = (t) => ({ type: 'custom-title', sessionId: 'd', customTitle: t });
+  writeFileSync(join(proj, 'd.jsonl'), lines(title('director_topic_batch-381-390'), say('a1', '2026-11-10T10:00:00Z'),
+    ...(retitled ? [title('director_topic_batch-401-406')] : []), say('b1', '2026-11-16T10:00:00Z'), title(retitled ? 'director_topic_batch-401-406' : 'director_topic_batch-381-390')));
+  writeFileSync(join(sub, 'agent-a01.jsonl'), lines(say('t1', '2026-11-16T10:01:00Z')));
+  writeFileSync(join(sub, 'agent-a01.meta.json'), JSON.stringify({ agentType: 'implementer', name: 'impl_issue_repo-401' }));
+  return root;
+}
+
+test('#436 reproduction: a window never retitled for batch B reports under batch A\'s name only; retitled, the audit splits it by name', () => {
+  const run = (root, name) => {
+    const r = spawnHarness(cli, ['--root', root, '--session', name, '--with-agents', '--json']);
+    return { status: r.status, names: r.status === 0 ? JSON.parse(r.stdout).names.map((g) => [g.name, g.requests]).sort() : [] };
+  };
+  const stale = retitleFixture({ retitled: false });
+  assert.deepEqual(run(stale, 'director_topic_batch-381-390'), { status: 0, names: [['issue_repo-401', 1], ['topic_batch-381-390', 2]] }, 'batch B\'s work is charged to A');
+  assert.equal(run(stale, 'director_topic_batch-401-406').status, 1, 'batch B has no windows: its cost is not recoverable');
+  const split = retitleFixture({ retitled: true });
+  assert.deepEqual(run(split, 'director_topic_batch-381-390'), { status: 0, names: [['topic_batch-381-390', 1]] });
+  assert.deepEqual(run(split, 'director_topic_batch-401-406'), { status: 0, names: [['issue_repo-401', 1], ['topic_batch-401-406', 1]] });
+});
+
+test('#436 detector: --with-agents warns once per agent whose issue falls outside its director\'s batch range; a retitled window prints none', () => {
+  const run = (root) => spawnHarness(cli, ['--root', root, '--session', 'director_topic_batch-381-390', '--with-agents', '--json']);
+  const stale = run(retitleFixture({ retitled: false }));
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(stale.stderr.trim().split('\n').length, 1);
+  assert.match(stale.stderr, /director_topic_batch-381-390: impl_issue_repo-401 is #401, outside batch 381-390 — window probably reused without a \/rename/);
+  JSON.parse(stale.stdout);
+  assert.equal(run(retitleFixture({ retitled: true })).stderr, '');
+  const inRange = spawnHarness(cli, ['--root', retitleFixture({ retitled: false }), '--session', 'director_topic_batch-381-390', '--json']);
+  assert.equal(inRange.stderr, '', 'no --with-agents, no agents to check');
+});

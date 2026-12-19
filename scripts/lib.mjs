@@ -329,6 +329,9 @@ export function isChosenName(name, nameSource) {
   return p.form !== 'bare' || nameSource === 'user' || nameSource === 'peer';
 }
 
+/** A bare UTC day, YYYY-MM-DD: the one --since form audit.mjs takes, so reflect-gather forwards only this form. */
+export const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 /** Grouping key for a name or title: its charge key when it parses (every form of one
  *  charge shares it), the trimmed title when it doesn't, null when there is none. */
 export function chargeKey(title) {
