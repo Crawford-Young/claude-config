@@ -229,20 +229,11 @@ const ISSUE_ENDPOINT = /^(?:https?:\/\/[^/\s]+(?:\/api\/v3)?)?\/?(?:repos\/[^/\s
 const GRAPHQL = /(?:^|\/)graphql\/?(?:[?#].*)?$/i;
 // A field key that is, or may be, `body`.
 const BODY_KEY = /^body$|[$`]/;
-// What an endpoint's expansion may hold: a number, an owner, a repo, a path to
-// one, a whole issue or graphql endpoint, a host. More than three expansions
-// stand for the whole endpoint.
-const STAND_INS = ['5', 'o', 'o/r', 'repos/o/r', 'https://api.github.com/repos/o/r', 'repos/o/r/issues/5', 'https://api.github.com', 'graphql'];
-const EXPANSION = /\$\{[^}]*\}|\$\([^)]*\)|\$\w+|\$[@*#?!$-]|`[^`]*`/g;
-
-/** Endpoint `word` (an expanding one, as written) with its expansions replaced
- *  by every combination of STAND_INS; the stand-ins alone when the guard can't
- *  split it into literal text and expansions. */
-function endpointValues(word) {
-  const parts = word.split(EXPANSION);
-  if (parts.length > 4 || parts.some((p) => /[$`]/.test(p))) return STAND_INS;
-  return parts.slice(1).reduce((all, part) => all.flatMap((pre) => STAND_INS.map((s) => pre + s + part)), [parts[0]]);
-}
+// A literal path segment no issue endpoint holds: an expanding endpoint with
+// one is no issue write (#438).
+const NOT_ISSUE = new Set('pulls comments releases labels milestones git hooks actions contents commits branches events timeline reactions assignees'.split(' '));
+// An expanding endpoint that may be graphql: the expansion alone, or after a literal host.
+const WHOLE_EXPANSION = /^(?:https?:\/\/[^/\s$`]+(?:\/api\/v3)?\/)?(?:\$\{[^}]*\}|\$\([^)]*\)|\$\w+|`[^`]*`)$/;
 
 /** A `gh api` call that may write an issue body, read from its args (`args`,
  *  unquoted, after `gh`) and `raw` (as bodyEdit): null unless it is one.
@@ -251,9 +242,9 @@ function endpointValues(word) {
  *  method other than GET. `{ queries, keys }` for a graphql call: each query
  *  field's value as `{ text }`, `{ file }` (`-F query=@file`; `-f` sends the text as is) or `{ why }` when
  *  it can't be read, and the call's other field keys. An endpoint the shell
- *  expands is read as each value endpointValues gives it: `{ why }` when one
- *  is an issue endpoint and the call is such a write, else a graphql call
- *  when one is graphql (#438). */
+ *  expands (#438) is `{ why }` for such a write unless a literal segment is
+ *  one no issue endpoint holds (NOT_ISSUE), else a graphql call when it is
+ *  the expansion alone or after a literal host. */
 export function apiCall(args, raw, tool = null) {
   const at = args.findIndex((a) => !a.startsWith('-'));
   if (args[at] !== 'api') return null;
@@ -289,11 +280,13 @@ export function apiCall(args, raw, tool = null) {
   const rest = ISSUE_ENDPOINT.exec(endpoint ?? '');
   if (rest) return write ? { n: rest[1] } : null;
   if (!GRAPHQL.test(endpoint ?? '')) {
-    // An endpoint the shell expands (#438): read as each value its expansions may plausibly hold.
+    // An endpoint the shell expands (#438): an issue write unless a literal
+    // segment rules it out; graphql when it is the expansion alone.
     const expands = raw === null ? EXPANDS.test(endpoint ?? '') : endpointAt >= 0 && literal(raw[endpointAt] ?? '', tool) === null;
-    const values = expands ? endpointValues(endpoint) : [];
-    if (write && values.some((v) => ISSUE_ENDPOINT.test(v))) return { why: "its endpoint holds a shell substitution or variable, which the guard can't read" };
-    if (!values.some((v) => GRAPHQL.test(v))) return null;
+    if (!expands) return null;
+    const literalSegs = endpoint.replace(/[?#].*$/s, '').split('/').filter((s) => !/[$`]/.test(s));
+    if (write && !literalSegs.some((s) => NOT_ISSUE.has(s.toLowerCase()))) return { why: "its endpoint holds a shell substitution or variable, which the guard can't read" };
+    if (!WHOLE_EXPANSION.test(endpoint)) return null;
   }
   const queries = fields
     .filter((f) => f.key === 'query')

@@ -217,11 +217,11 @@ fixed false verdict; change them only with a test:
   any endpoint ending in a `graphql` segment, any case (a trailing `/`, a `?query`, no
   scheme, `/api/v3/graphql`, `GRAPHQL`); a graphql query it can't read (a variable, an
   unreadable `-F query=@file`, `--input`) counts. An endpoint the shell
-  expands (`gh api "$EP"`, `repos/$REPO/issues/$N`) is read with each
-  expansion standing for a number, an owner, a repo, a path to one, a host
-  or a whole endpoint (#438): a write it could make an issue endpoint
-  blocks as uncheckable, and one it could make `graphql` is read as a
-  graphql call. `-f`/`--raw-field`
+  expands (`gh api "$EP"`, `repos/$REPO/issues/$N`, #438) with a body
+  field or `--input` and a method other than GET blocks as uncheckable,
+  unless a literal segment is one no issue endpoint holds (`pulls`,
+  `comments`, `releases`, `labels`, `git`, …); one that is the expansion
+  alone, or after a literal host, is also read as a graphql call. `-f`/`--raw-field`
   `query=@file` is the literal text `@file`, no file read. The reason points
   at `gh issue edit <N> --body-file <file>`, which rule 13 checks. A
   rewrite needs the push gate's approval mechanism with its own wording: an

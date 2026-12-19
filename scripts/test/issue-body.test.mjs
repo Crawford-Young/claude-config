@@ -1589,6 +1589,10 @@ test('(#438) gh api with its endpoint in a variable: a body write is blocked as 
     'EP=repos/o/r/issues/5; gh api -X PATCH "$EP" -f body=x',
     'R=o/r; gh api -X PATCH "repos/$R/issues/5" -f body=x',
     'gh api "${API}/issues/5" --method PATCH --input b.json',
+    'ISSUES=repos/o/r/issues; gh api -X PATCH "$ISSUES/5" -f body=x',
+    'K=issues; gh api -X PATCH "repos/o/r/$K/5" -f body=x',
+    'gh api -X PATCH "repos/o/r/${K}/5" -f body=x',
+    'gh api -X PATCH "$X/$Y/$Z" -f body=x',
   ]) {
     const r = ruled(cmd, ONE);
     assert.ok(r, cmd);
@@ -1605,6 +1609,12 @@ test('(#438) must still pass: a variable endpoint that cannot be an issue or gra
     'gh api "repos/$R/pulls/5" -X PATCH -f body=x',
     'gh api -X GET "$EP" -f body=x',
     'gh api "$EP" -f title=x',
+    // A literal segment no issue endpoint holds rules it out, --input or not (review of 0a7d649).
+    'gh api "repos/$R/pulls/$N" -X PATCH --input body.json',
+    'gh api "repos/$R/issues/comments/$ID" -X PATCH --input f.json',
+    'gh api "repos/$R/git/refs/heads/$B" -X PATCH --input f.json',
+    'gh api "repos/$R/releases/$ID" -X PATCH --input f.json',
+    'gh api "repos/o/r/pulls/$N" -X PATCH --input -',
   ]) {
     assert.equal(ruled(cmd, ONE), null, cmd);
   }
