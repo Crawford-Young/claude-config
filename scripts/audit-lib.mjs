@@ -59,7 +59,7 @@ import { readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { shellSkillReads } from '../hooks/_hooklib.mjs';
-import { LINES as BUDGET_LINES } from '../hooks/subagent-budget.mjs';
+import { lines as budgetLines } from '../hooks/subagent-budget.mjs';
 import { chargeKey, parseAgentName } from './lib.mjs';
 
 const MTOK = 1e6;
@@ -1304,8 +1304,9 @@ const SPLIT_HEAD = ['wall', 'active', 'model', 'tools', 'user', 'other'];
 const cell = (s) => String(s).replace(/\|/g, '/');
 
 /** Every agent that reached the subagent budget's hard line (hooks/subagent-budget.mjs, #381; >= like the hook), peak descending, with counts.
+ *  The lines are the hook's, CLAUDE_CTX_AGENT_SOFT / CLAUDE_CTX_AGENT_HARD included (#399).
  *  One row per agent id: a run resumed under a second main session has a timeline row per session, both carrying the id's combined figures. */
-export function overLine(agentRuns, { soft, hard } = BUDGET_LINES) {
+export function overLine(agentRuns, { soft, hard } = budgetLines()) {
   const byId = new Map(agentRuns.map((a) => [a.id, a]));
   const uniq = [...byId.values()];
   const runs = uniq.filter((a) => a.peak >= hard).sort((a, b) => b.peak - a.peak || a.id.localeCompare(b.id));

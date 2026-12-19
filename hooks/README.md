@@ -23,7 +23,7 @@ can't parse (malformed JSON) fails closed too, since nothing was checked.
 | `pre-model-switch.mjs` | PreModelSwitch | Blocks a `/model` switch **to** fable/mythos without a live `FABLE OK` marker (exit 2), consuming the same single-use 30-minute marker as the Agent guard. Switching away is never gated and never spends clearance. Ledger: `~/.claude/fable-dispatch.log`. Fails closed. |
 | `post-model-switch.mjs` | PostModelSwitch | Records which model each session is on to `~/.claude/current-model.json`, keyed by `session_id`, newest 50 kept. Not a gate — it is the data `agent-model-guard.mjs` reads to catch a fork on a live fable session. Fires on Claude Code's own switches too (e.g. session resume), which is why records are never expired by age. |
 | `context-gauge.mjs` | UserPromptSubmit, PostToolUse | Reads the live context size from the transcript and forces a deliberate checkpoint before the session gets costly. Bands are **absolute tokens** — note at 150k (stop at the next green commit), louder at 200k (checkpoint, then the continuation skill), **blocks at 250k** on UserPromptSubmit; a known window only floors the block (`min(250k, 0.94 × window)`). PostToolUse emits the same notes as `additionalContext` (a block is announced once, never enforced there; subagent calls skipped); both triggers share one state file so each band fires once per session, decided under a `withClaim` lease so parallel calls crossing a band together announce it once. Escapes: any `/`-prefixed prompt, or `CONTEXT OK`. Bands re-arm when context drops back under the nudge line. Each state write sweeps week-old files (dead sessions and their claim/temp sidecars) from the state dir. Tune per band with `CLAUDE_CTX_NUDGE` / `CLAUDE_CTX_WARN` / `CLAUDE_CTX_BLOCK`, or the floor with `CLAUDE_CTX_WINDOW`. With `CLAUDE_CTX_CLOUD` set (cloud, #473) every band text is informational ("auto-compact will run; preserve the issue number and `Next:`"): no handoff, and cloud sets the block far above any window (`skills/agent-factory/cloud-company.md`). |
-| `subagent-budget.mjs` | PreToolUse (no matcher) | The hand-back budget stop **inside subagents** (#381): acts only when the payload carries `agent_id`, on that subagent's own context (input + cache read + cache write of its latest request, read from `<session>/subagents/agent-<agent_id>.jsonl`). **150k** soft: one note per agent as `additionalContext` (finish the current step, write the commit-message file, hand back with what is left). **200k** hard: every tool but `Read`, `Write`, `Edit`, `MultiEdit`, `SubagentHandback` and `ToolSearch` is blocked (exit 2) with that instruction. Main sessions are untouched (context-gauge's). Tune with `CLAUDE_CTX_AGENT_SOFT` / `CLAUDE_CTX_AGENT_HARD`. Fails open. |
+| `subagent-budget.mjs` | PreToolUse (no matcher) | The hand-back budget stop **inside subagents** (#381): acts only when the payload carries `agent_id`, on that subagent's own context (input + cache read + cache write of its latest request, read from `<session>/subagents/agent-<agent_id>.jsonl`). **150k** soft: one note per agent as `additionalContext` (finish the current step, write the commit-message file if the task keeps one, hand back with what is left), given again if the transcript shows it never arrived. **200k** hard: every tool but `Read`, `Write`, `Edit`, `MultiEdit`, `SubagentHandback` and `ToolSearch` is blocked (exit 2) with that instruction, and `Read` too from 220k. Main sessions are untouched (context-gauge's) and leave before any harness module loads. Tune with `CLAUDE_CTX_AGENT_SOFT` / `CLAUDE_CTX_AGENT_HARD`. Fails open. |
 | `cloud-stop-guard.mjs` | Stop (cloud only) | Blocks a stop (`{"decision":"block","reason":...}`) while the session's `claude/...` branch holds work a container end would lose (#494): uncommitted changes to tracked files, untracked files (gitignored and `info/exclude`d ones are filtered by git; at most ~10 are named), or a commit on no remote (`git rev-list HEAD --not --remotes`, so pushed with or without `-u` counts). The reason names what is unpushed and the real branch. `stop_hook_active: true` or a payload with `agent_id` allows at once, so it blocks a stop once, never loops; detached HEAD and a cwd outside git allow quietly; an unborn branch skips only the unpushed-commit check; a narrowed fetch refspec or a push by URL leaves no remote-tracking ref, so it still blocks once (known false block); git calls time out at 5 s and fail open; acts only with `CLAUDE_CTX_CLOUD` set; not registered for `SubagentStop`. Fails open. |
 | `session-start.mjs` | SessionStart | Emits the skill index (`skills/INDEX.md`) on every source, then open `in-progress` issues across owner Crawford-Young (one `gh search issues` call, at most 10, 3 s cap, silent on failure; `SESSION_START_GH` stubs it in tests); adds one line when `~/.claude/hook-errors.log` gained entries from the live `hooks/` directory since the last session start (count + newest hook; worktree/scratch/copy stacks ignored; marker `~/.claude/hook-errors.seen`, silent on first run); on startup/resume/clear adds one `/rename <role>_<kind>_<target>` line when the session's `session_title` is absent or not a grammar name (auto `code-51`, free text; #282), silent for a named session and for a window the hook titles itself; after a compaction adds the re-orientation reminder (domain CLAUDE.md reload). On startup/resume of an untitled session in a ticket worktree (branch `feat/<N>-…` etc.) it outputs JSON instead, the same text as `additionalContext` plus `sessionTitle: issue_<repo>-<N>` (#344, #360); an existing `session_title` is never overwritten. |
 | `active-repo.mjs` | PostToolUse (`Write\|Edit\|MultiEdit\|NotebookEdit`) | Records the git checkout of the edited file as `{ top, ts }` in `~/.claude/active-repo/<session_id>.json` (`CLAUDE_ACTIVE_REPO_DIR` overrides), so the statusline names the repo actually being edited, worktrees included, rather than the launch dir. Toplevel only — the statusline reads branch and worktree from `.git` at render. Prunes records older than a week. Never blocks (#77). |
@@ -368,16 +368,41 @@ subagent `transcript_path` alike (agent-name-guard finds `meta.json` the same wa
 record in that file is a sidechain record, read with context-gauge's
 `contextTokens(text, { sidechain: true })`. No file there: the call passes.
 
+An `agent_id` is read as a string (a numeric one too) and with or without its `agent-`
+prefix, so both name one transcript and one state file. Confirmed live 2026-12-19 (#399),
+the first agent past 150k in cloud: the payload's `agent_id` is the transcript file's id
+without the prefix (state file `<session>__ae9c54b142a6f9e01.json` for
+`subagents/agent-ae9c54b142a6f9e01.jsonl`, whose records carry the same `agentId`).
+
 **Soft line (150k).** Once per agent, the next tool call carries a PreToolUse
-`additionalContext` note: finish the current step, write the commit-message file, hand back
-with what is left. Once is kept in `~/.claude/subagent-budget/<session>__<agent>.json`,
-claimed under `withClaim`; each write sweeps week-old files.
+`additionalContext` note: finish the current step, write the commit-message file if the
+task keeps one (a reviewer or recon has none), hand back with what is left. Once is kept in
+`~/.claude/subagent-budget/<session>__<agent>.json`, claimed under `withClaim`; each write
+sweeps week-old files. Hooks on one event run in parallel, so when another hook blocks the
+same call the note may be dropped and this hook can't know then. So a note counts as given
+when the transcript records it (a `hook_additional_context` attachment holding
+`[subagent-budget]`, the record Claude Code writes for delivered context); if a later request
+shows up and no such record does, the note is given again, at most 3 in all. Confirmed live
+2026-12-19: a delivered PreToolUse note is recorded in the subagent's own transcript this way
+(`isSidechain`, `hookEvent: PreToolUse`). Whether a blocked call drops the note is unverified;
+either way the transcript decides.
 
 **Hard line (200k).** Every call is checked (no state): a tool outside the allow set exits
 2 with the instruction. The allow set is what writing the commit-message file and handing
 back take: `Read` (Edit, and a Write over an existing file, need the file read first),
 `Write`, `Edit`, `MultiEdit`, `SubagentHandback`, and `ToolSearch` for a deferred hand-back
 tool. An agent with no hand-back tool ends with its final message, which needs no call.
+`Read` runs only up to the hard line + 20k (`READ_MARGIN`), so Read can't grow an agent
+without bound; past that the agent writes its file whole with `Write`.
 
 Overrides: `CLAUDE_CTX_AGENT_SOFT` / `CLAUDE_CTX_AGENT_HARD`. It fails open: a budget, not a
 safety boundary.
+
+**Cost on main sessions (accepted, #399).** The hook is wired with no matcher, so every main
+session tool call spawns node for it. No matcher can spare that: a matcher or `if` reads the
+tool name and input, which a main session and a subagent share. The hook's own work is cut
+instead: its static imports are node builtins only, and a payload with no `agent_id` key exits
+before `_hooklib` and `context-gauge` load. p50 of 150 interleaved spawns on a main-session
+payload (Linux, 2026-12-19): bare `node -e ""` 25.1 ms, before 35.0 ms, after 30.4 ms. A hook
+in each agent's frontmatter would spare main sessions the spawn, but built-in agent types
+would go unbudgeted.
