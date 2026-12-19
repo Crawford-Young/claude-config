@@ -3,12 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isolatedEnv, spawnHarness, tempDir } from './_spawn.mjs';
-import { acquireSuiteLock, discoverGates, failLines, gateVerdict, holderState, lockDir, procStart, releaseOnExit } from '../qa.mjs';
+import { acquireSuiteLock, discoverGates, failLines, gateVerdict, holderState, lockDir, procStart, releaseOnExit, takeOver } from '../qa.mjs';
 
 const qaScript = join(dirname(fileURLToPath(import.meta.url)), '..', 'qa.mjs');
 
@@ -454,4 +454,43 @@ test('coverageLines quotes istanbul summary and table lines, never a test name h
     'File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s',
     'All files |   95.2  |   90    |  100    |  95.2   |',
   ]);
+});
+
+test('takeOver: a waiter that saw a stale mutex does not delete a newer one taken in between (#393)', async () => {
+  const dir = join(tempDir('qa-lock-'), 'lock');
+  const mutex = `${dir}.takeover`;
+  const old = new Date(Date.now() - 120_000);
+  mkdirSync(mutex);
+  utimesSync(mutex, old, old);
+  // the interleaving: this waiter stat'd the old mutex; another broke it and a third took a fresh one
+  const between = () => {
+    rmSync(mutex, { recursive: true });
+    mkdirSync(mutex);
+  };
+  assert.equal(await takeOver(dir, { id: 'x' }, { afterStaleStat: between }), false);
+  assert.equal(existsSync(mutex), true, 'the newer mutex survived');
+});
+
+test('procStart reads ps lstart under a fixed TZ and locale, so waiters in other zones agree (#393)', () => {
+  let seen;
+  const fake = (cmd, argv, opts) => {
+    seen = { cmd, argv, env: opts.env };
+    return { status: 0, stdout: 'Mon Nov 13 10:00:00 2026\n' };
+  };
+  assert.equal(procStart(42, fake, 'darwin'), 'Mon Nov 13 10:00:00 2026');
+  assert.deepEqual([seen.cmd, seen.argv], ['ps', ['-o', 'lstart=', '-p', '42']]);
+  assert.equal(seen.env.TZ, 'UTC');
+  assert.equal(seen.env.LC_ALL, 'C');
+});
+
+test('waitedMs excludes the run\'s own start-time read (#393)', async () => {
+  const dir = join(tempDir('qa-lock-'), 'lock');
+  const slow = () => {
+    const end = Date.now() + 300;
+    while (Date.now() < end); // a slow start-time read
+    return 'tok';
+  };
+  const lock = await acquireSuiteLock({ dir, repo: 'C:/r', session: 's', log: () => {}, startOf: slow });
+  assert.ok(lock.waitedMs < 150, String(lock.waitedMs));
+  await lock.release();
 });

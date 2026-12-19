@@ -129,7 +129,9 @@ export function procStart(pid, spawn = spawnSync, platform = process.platform) {
     platform === 'win32'
       ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction Stop).StartTime.ToFileTimeUtc()`]]
       : ['ps', ['-o', 'lstart=', '-p', String(Number(pid))]];
-  const r = spawn(cmd, argv, { encoding: 'utf8', windowsHide: true, timeout: START_READ_TIMEOUT_MS }); // a timeout leaves status null
+  // lstart is local time: pin TZ and locale so waiters in other zones read one holder alike (#393)
+  const env = platform === 'win32' ? process.env : { ...process.env, TZ: 'UTC', LC_ALL: 'C' };
+  const r = spawn(cmd, argv, { encoding: 'utf8', windowsHide: true, timeout: START_READ_TIMEOUT_MS, env }); // a timeout leaves status null
   const out = (r.stdout ?? '').trim();
   return r.status === 0 && out ? out : null;
 }
@@ -183,19 +185,35 @@ function readLock(dir) {
 
 const removeDir = (d) => rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
-/** Break the stale lock `seen` unless someone changed it first; true when it was broken. */
-async function takeOver(dir, seen) {
+/**
+ * Break the stale lock `seen` unless someone changed it first; true when it was broken.
+ * `afterStaleStat` is a test seam between a stale mutex's stat and its removal.
+ */
+export async function takeOver(dir, seen, { afterStaleStat } = {}) {
   const mutex = `${dir}.takeover`;
   try {
     mkdirSync(mutex);
   } catch {
-    let age = 0;
+    let st = null;
     try {
-      age = Date.now() - statSync(mutex).mtimeMs;
+      st = statSync(mutex);
     } catch {
       // the other taker just finished
     }
-    if (age > TAKEOVER_STALE_MS) await removeDir(mutex);
+    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) {
+      afterStaleStat?.();
+      // rename is atomic: remove only the mutex we stat'd, and put back a newer one we grabbed by mistake (#393)
+      const tomb = `${mutex}.${process.pid}.${Date.now()}`;
+      try {
+        renameSync(mutex, tomb);
+        const moved = statSync(tomb);
+        if (moved.ino === st.ino && moved.mtimeMs === st.mtimeMs) await removeDir(tomb);
+        else if (existsSync(mutex)) await removeDir(tomb);
+        else renameSync(tomb, mutex);
+      } catch {
+        // gone already: the other taker finished
+      }
+    }
     return false; // another waiter is taking over; poll again
   }
   try {
@@ -211,9 +229,9 @@ async function takeOver(dir, seen) {
  * Wait for and hold the suite lock at `dir`. Logs the holder once per distinct holder it
  * waits on, and each takeover. → { waitedMs, holder (the first one waited on, or null), release() }.
  */
-export async function acquireSuiteLock({ dir, repo, session = sessionName(), log: say = log, pollMs = 500 }) {
+export async function acquireSuiteLock({ dir, repo, session = sessionName(), log: say = log, pollMs = 500, startOf = procStart }) {
+  const start = startOf(process.pid); // before t0: waitedMs is the queue time, not this read (#393)
   const t0 = Date.now();
-  const start = procStart(process.pid);
   const mine = JSON.stringify({ pid: process.pid, start, repo, session, since: t0 });
   mkdirSync(join(dir, '..'), { recursive: true });
   let holder = null;
