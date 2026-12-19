@@ -317,9 +317,10 @@ test('#385: unit runs the current command with the main session run as the unit 
   assert.deepEqual(abLib.UNIT_AGENT_FILES, ['agents/unit.md', 'agents/tester.md']);
 });
 
-test('childEnv drops the launching session identity, the OAuth token and every GitHub token, and keeps config dir and PATH', () => {
+test('childEnv drops the launching session identity, the context bands, the OAuth token and every GitHub token, and keeps config dir and PATH', () => {
+  // CLAUDE_CTX_* too: an old tree's context-gauge tests fail under a cloud session's bands (#500).
   const env = childEnv(
-    { PATH: 'p', CLAUDECODE: '1', CLAUDE_PID: '9', CLAUDE_EFFORT: 'max', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_SAFE_MODE: '1', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_OAUTH_TOKEN: 't', ANTHROPIC_API_KEY: 'k', GH_TOKEN: 'g', GITHUB_TOKEN: 'g', GH_ENTERPRISE_TOKEN: 'g', GITHUB_ENTERPRISE_TOKEN: 'g' },
+    { PATH: 'p', CLAUDECODE: '1', CLAUDE_PID: '9', CLAUDE_CTX_WARN: '135000', CLAUDE_CTX_CLOUD: '1', CLAUDE_EFFORT: 'max', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CODE_SAFE_MODE: '1', CLAUDE_CONFIG_DIR: 'c', CLAUDE_CODE_OAUTH_TOKEN: 't', ANTHROPIC_API_KEY: 'k', GH_TOKEN: 'g', GITHUB_TOKEN: 'g', GH_ENTERPRISE_TOKEN: 'g', GITHUB_ENTERPRISE_TOKEN: 'g' },
     { CARGO_TARGET_DIR: 'x' },
   );
   // The token goes to claude alone; the gates run model-written code.

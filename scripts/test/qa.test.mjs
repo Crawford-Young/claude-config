@@ -436,3 +436,22 @@ test('CLI --list takes no lock', () => {
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.doesNotMatch(`${r.stdout}`, /qa-lock/);
 });
+
+test('coverageLines quotes istanbul summary and table lines, never a test name holding Lines: (#499)', async () => {
+  const { coverageLines } = await import('../qa.mjs');
+  const out = [
+    '# Subtest: failLines: prints the failing test',
+    'ok 981 - failLines: prints the failing test',
+    'Statements   : 95.2% ( 100/105 )',
+    'Branches     : Unknown% ( 0/0 )',
+    'File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s',
+    'All files |   95.2  |   90    |  100    |  95.2   |',
+    ' src/a.ts |   95.2  |   90    |  100    |  95.2   | 12',
+  ].join('\n');
+  assert.deepEqual(coverageLines(out), [
+    'Statements   : 95.2% ( 100/105 )',
+    'Branches     : Unknown% ( 0/0 )',
+    'File      | % Stmts | % Branch | % Funcs | % Lines | Uncovered Line #s',
+    'All files |   95.2  |   90    |  100    |  95.2   |',
+  ]);
+});
