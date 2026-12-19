@@ -76,7 +76,13 @@ fixed false verdict; change them only with a test:
   relative to the drive, so the cd usually fails and the next `;` clause runs
   where it left off; the dir is unknown either way, #440; quote it or use `/`),
   or a relative `-C` from one of those makes the repo unknown until the next
-  literal `cd` or absolute `git -C`. A bash `( … )` subshell, pipeline stage or
+  literal `cd` or absolute `git -C`. A literal target that is no dir at hook
+  time (a typo) fails in the shell, which stays where it was: a call past the
+  `&&` chain that cd heads (after `;`, a newline or `||`) is judged in both
+  dirs, so `cd <worktree>/typo; git add -A` from a main checkout is rule 1 and
+  `cd /typo; git commit` from the claude-config main checkout is rule 6, while
+  `cd /typo && git commit` is neither (#382). A dir an earlier `mkdir`/`md` in
+  the line names, or an ancestor of one, counts as there. A bash `( … )` subshell, pipeline stage or
   background job keeps its cd to itself; PowerShell runs a group and a stage
   in place. Rule 1 counts an unknown dir as a shared checkout (use a literal
   path); rule 6 does not judge a call there, so a mistyped `cd C:\…; git commit`
