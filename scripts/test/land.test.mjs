@@ -898,6 +898,23 @@ test('sync from inside a different git repo exits non-zero, names both repos and
   }
 });
 
+test('sync refusal prints claude-config and the cwd repo in one path style, forward slashes (#453)', () => {
+  // A backslash is a legal filename character on POSIX: it stands in for a Windows-style cfg path.
+  const root = tempDir('land-');
+  const origin = join(root, 'origin.git');
+  mkdirSync(origin);
+  sh(root, 'git', ['init', '--bare', origin]);
+  const cfg = join(root, 'win\\claude-config');
+  sh(root, 'git', ['clone', origin, cfg]);
+  const other = otherRepo(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root, CLAUDE_CONFIG_REPO: cfg };
+
+  const r = spawnHarness(script, ['sync'], { encoding: 'utf8', env, cwd: other });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.ok(!r.stderr.includes('\\'), `no backslash in the refusal: ${r.stderr}`);
+  assert.ok(r.stderr.includes(cfg.replaceAll('\\', '/')), `claude-config printed with forward slashes: ${r.stderr}`);
+});
+
 test('sync from inside a different git repo refuses the named-path form too (#280)', () => {
   const { root, origin, cfg, env } = scratchRepo({ 'a.md': 'v1\n' });
   pushUpstream(root, origin, { 'a.md': 'v2\n' }, 'upstream');
