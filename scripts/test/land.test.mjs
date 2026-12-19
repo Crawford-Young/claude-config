@@ -264,6 +264,28 @@ test('start refuses when the main checkout is off main', () => {
   );
 });
 
+test('start names the consumers when the landed diff touches a vendored file, and only then (#281)', () => {
+  const map = {
+    nodes: [],
+    edges: [],
+    consumers: [{ repo: 'acme/app', paths: ['scripts/prices.json'], uses: 'copies it', action: 'open a re-vendor issue in acme/app' }],
+  };
+  const { root, cfg, env } = scratchRepo({
+    'harness-map.json': `${JSON.stringify(map)}\n`,
+    'scripts/prices.json': '{}\n',
+    'notes.md': 'v1\n',
+  });
+  writeFileSync(join(cfg, 'scripts', 'prices.json'), '{"x":1}\n');
+  writeFileSync(join(cfg, 'notes.md'), 'v2\n');
+
+  const vendored = execHarness(script, ['start', 'prices', '-m', 'chore: prices', '--', 'scripts/prices.json'], { env });
+  assert.match(vendored, /NOTICE: .*scripts\/prices\.json.*acme\/app.*open a re-vendor issue in acme\/app/);
+
+  const unrelated = execHarness(script, ['start', 'notes', '-m', 'chore: notes', '--', 'notes.md'], { env });
+  assert.doesNotMatch(unrelated, /NOTICE/);
+  assert.ok(existsSync(join(root, '.worktrees', 'claude-config-notes')));
+});
+
 // --- sync: paths origin/main added that this checkout never tracked -----------
 //
 // The two scratch repos above use a bare `git init` with no .gitattributes and

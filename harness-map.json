@@ -1,5 +1,5 @@
 {
- "$comment": "Harness wiring map. Checked by scripts/harness-map.mjs check (CI); rendered by harness-map.mjs render. Add a node when you add a skill, hook, agent or script.",
+ "$comment": "Harness wiring map. Checked by scripts/harness-map.mjs check (CI); rendered by harness-map.mjs render. Add a node when you add a skill, hook, agent or script. consumers: repos that vendor or parity-check a file here (paths: `*` within one directory); CI and land.mjs start name them when such a file changes (#281).",
  "nodes": [
   {
    "id": "doc:claude-md-root",
@@ -721,9 +721,10 @@
    "kind": "script",
    "label": "harness-map.mjs",
    "file": "scripts/harness-map.mjs",
-   "summary": "check: this map covers every skill, hook, agent and script, and every file exists. render: builds the diagram page.",
+   "summary": "check: this map covers every skill, hook, agent and script, every file exists, and every consumers path matches a file. consumers [--base <ref>] [file...]: names each repo in the map's consumers that vendors or parity-checks a changed file, and the action (#281). render: builds the diagram page.",
    "rules": [
-    "CI fails when a harness file is added or removed without a map entry"
+    "CI fails when a harness file is added or removed without a map entry",
+    "consumers only warns (CI ::warning, land.mjs start NOTICE); it never files issues in the consumer repo"
    ]
   },
   {
@@ -1391,6 +1392,12 @@
    "kind": "reads"
   },
   {
+   "from": "script:land",
+   "to": "script:harness-map",
+   "kind": "reads",
+   "label": "consumerNotices"
+  },
+  {
    "from": "script:worktree",
    "to": "script:lib",
    "kind": "reads",
@@ -1752,6 +1759,17 @@
    "to": "script:cloud-compact",
    "kind": "reads",
    "label": "userSettingsPath"
+  }
+ ],
+ "consumers": [
+  {
+   "repo": "Crawford-Young/strate",
+   "paths": [
+    "scripts/prices.json",
+    "scripts/audit*.mjs"
+   ],
+   "uses": "vendors prices.json byte-for-byte and checks audit.mjs parity on its fixture (its prices-drift and audit-parity CI jobs run only on strate PRs and pushes)",
+   "action": "open a re-vendor issue in Crawford-Young/strate"
   }
  ]
 }
