@@ -347,10 +347,12 @@ function refuseOtherRepoCwd() {
   const cwd = process.cwd();
   const here = commonDir(cwd);
   if (here === null || here === commonDir(cfg)) return;
-  const top = git(cwd, ['rev-parse', '--show-toplevel']).out || cwd;
+  const slash = (p) => p.replace(/\\/g, '/');
+  const top = slash(git(cwd, ['rev-parse', '--show-toplevel']).out || cwd);
+  const cfgPath = slash(cfg);
   die(
-    `sync acts on claude-config (${cfg}), but the cwd is inside a different git repo (${top}) — nothing was fetched or reset. ` +
-      `To fast-forward that repo instead: git -C "${top}" merge --ff-only origin/main; to sync claude-config, re-run sync from inside ${cfg}.`,
+    `sync acts on claude-config (${cfgPath}), but the cwd is inside a different git repo (${top}) — nothing was fetched or reset. ` +
+      `To fast-forward that repo instead: git -C "${top}" merge --ff-only origin/main; to sync claude-config, re-run sync from inside ${cfgPath}.`,
   );
 }
 
