@@ -119,7 +119,7 @@ function ceilingText(tokens, l) {
   return [
     `${TAG} Your context is ~${tk(tokens)} tokens, past the ${k(l.hard + READ_MARGIN)} read ceiling (hard line ${k(l.hard)}): Read is blocked too.`,
     `Only ${list(NOT_READ)} still run.`,
-    `If your task keeps a commit-message file, write it whole with Write now (What / Verified / Next / Ruled out, with what is left under Next:). ${HAND_BACK}`,
+    `If your task keeps a commit-message file, write it now with Write, or Edit if you already read it (What / Verified / Next / Ruled out, with what is left under Next:). ${HAND_BACK}`,
   ].join(' ');
 }
 
