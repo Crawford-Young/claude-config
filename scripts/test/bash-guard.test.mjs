@@ -877,6 +877,61 @@ test('#440: rule 1 blocks a sweep after an unquoted bash cd C:\\… from a share
   });
 });
 
+// --- #382: a cd whose literal target is no dir fails, and the shell stays put ---
+
+/** The hook's rc on `command`, piped as JSON with `cwd` and `tool` as the payload's. */
+function hookRc(command, cwd, tool, h, env = {}) {
+  try {
+    execHarness(hookPath, [], { input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), home: h, env });
+    return 0;
+  } catch (e) {
+    return e.status;
+  }
+}
+
+test('#382: rule 1 judges a sweep after a failed cd in the dir the shell stays in, unless && skips it', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  const nope = join(wt, 'no-such-dir');
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const c of [`cd ${nope}; git add -A`, `cd ${nope}\ngit add -A`, `cd ${nope} || git add -A`, `cd ${nope} && echo x; git add -A`, `pushd ${nope}; git commit -am x`]) {
+      assert.equal(hookRc(c, cfg, tool, h, env), 2, `${tool}: ${c}`);
+    }
+  }
+  assert.equal(hookRc(`cd ${nope}; bash -c "git add -A"`, cfg, 'Bash', h, env), 2, 'a shell line runs where the shell stays');
+  assert.equal(hookRc(`cd ${nope}; env -C . git add -A`, cfg, 'Bash', h, env), 2, 'env -C moves from where the shell stays');
+  assert.equal(hookRc(`cd ${nope}; git -C . add -A`, cfg, 'Bash', h, env), 2, 'git -C moves from where the shell stays');
+  assert.equal(hookRc(`cd ${nope}; git -C ${wt} add -A`, cfg, 'Bash', h, env), 0, 'an absolute git -C names one repo either way');
+  // The nearest legitimate shapes still pass.
+  for (const c of [
+    `cd ${wt}; git add -A`, // the target exists
+    `cd ${nope} && git add -A`, // && skips the sweep when the cd fails
+    `cd ${nope} && echo x && git add -A`,
+    `mkdir ${join(wt, 'new')}; cd ${join(wt, 'new')}; git add -A`, // made earlier in the line
+    `mkdir -p ${join(wt, 'a', 'b')}; cd ${join(wt, 'a')}; git add -A`,
+    `cd ${nope}; cd ${wt}; git add -A`, // a later cd to a literal dir lands there either way
+    `(cd ${nope}); cd ${wt}; git add -A`, // a subshell's failed cd stays in it
+  ]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 0, c);
+  }
+  assert.equal(hookRc('mkdir x; cd x; git add -A', wt, 'Bash', h, env), 0, 'from the worktree: both dirs are the worktree');
+  assert.equal(hookRc('cd no-such-dir; git add -A', wt, 'Bash', h, env), 0, 'a relative typo inside the worktree');
+});
+
+test('#382: rule 6 judges a commit after a failed cd on the claude-config main checkout, unless && skips it', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  const typo = join(h, 'typo');
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const c of [`cd ${typo}; git commit -m x`, `cd ${join(wt, 'no-such-dir')}; git commit -m x`, `cd ${typo}; git checkout -- a.md`]) {
+      assert.equal(hookRc(c, cfg, tool, h, env), 2, `${tool}: ${c}`);
+    }
+  }
+  for (const c of [`cd ${typo} && git commit -m x`, `cd ${wt}; git commit -m x`, `cd ${typo}; git status`]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 0, c);
+  }
+});
+
 test('#171: a bash ( … ) subshell restores the dir its cd moved', () => {
   const at = (cmd) => repoOf(`${cmd}; git commit -m x`, '/cwd', 'Bash');
   for (const cmd of ['(cd /pf)', '( cd /pf )', '(cd /pf && npm i)', '(cd /pf; (cd /pg); true)', '(pushd /pf)', '(cd /pf) | cat', 'if (cd /pf); then true; fi', 'true && (cd /pf)']) {

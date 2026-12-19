@@ -575,16 +575,17 @@ export function staticCheck(raw, cwd = null, tool = null) {
   //    `git add -N .` (intent to add) stages no content; `-N -A` still sweeps
   //    every tracked change, so only the bare `.` is exempt. An xargs-fed
   //    `git add` takes its paths from a listing on stdin: a sweep too (#327).
+  //    A call past a failed cd is judged in every dir it may run in (#382).
   const calls = gitCalls(cmd, cwd, tool);
   const where = ' in a shared checkout: it carries concurrent sessions\' in-flight files. Stage explicit paths, or run it in a worktree named by a literal cd or git -C path.';
-  for (const { sub, args, repo, xargs } of calls) {
+  for (const { sub, args, repo, alts, xargs } of calls) {
     const intent = args.some((a) => a === '--intent-to-add' || /^-[a-zA-Z]*N[a-zA-Z]*$/.test(a));
     let what = null;
     if (sub === 'add' && xargs && !intent) what = 'xargs git add';
     else if (sub === 'add' && args.some((a) => a === '--all' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(a))) what = 'git add -A/--all';
     else if (sub === 'add' && !intent && args.some((a) => a === '.' || a === './')) what = 'git add .';
     else if (sub === 'commit' && args.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a))) what = 'git commit -a/--all';
-    if (what && sharedCheckout(repo)) return `${what} is banned${where}`;
+    if (what && [repo, ...alts].some(sharedCheckout)) return `${what} is banned${where}`;
   }
 
   // 2. env files into git — an argument of a git add/commit call, not a mention
@@ -998,14 +999,36 @@ function moveTo(dir, cmd, args) {
   return /^cd$/i.test(cmd) ? homedir() : /^pushd$/i.test(cmd) ? UNKNOWN_DIR : dir;
 }
 
+/** Can a cd enter `p`: a dir now, or one a mkdir earlier in the line makes
+ *  (`made`), or an ancestor of one (#382). */
+function enterable(p, made) {
+  try {
+    if (statSync(p).isDirectory()) return true;
+  } catch {
+    // not there now: maybe made earlier in the line
+  }
+  return made.some((m) => {
+    const rel = relative(p, m);
+    return !rel.startsWith('..') && !isAbsolute(rel);
+  });
+}
+
+/** `dirs` without `dir` and without repeats. */
+const otherDirs = (dir, dirs) => [...new Set(dirs)].filter((d) => d !== dir);
+
 /** A copy of `scope` for a substitution, which runs in a subshell: its cd moves the copy only. */
 const scopeCopy = (scope) => ({ ...scope });
 
 /** A walk's starting scope: the dir, and `tool`, the shell that runs the text:
  *  'Bash', 'PowerShell', or null when unknown (where the two disagree on
  *  whether a cd outlives a ( … ) group or a pipeline stage, it leaves the dir
- *  unknown). */
-const newScope = (cwd, tool = null) => ({ dir: cwd || null, tool });
+ *  unknown). `alts` are the other dirs the shell may be in (#382): a cd to a
+ *  literal target that is no dir fails and leaves the shell where it was.
+ *  `stay` holds those dirs until a separator other than `&&` ends the chain
+ *  the failed cd heads (what `&&` joins runs only if the cd worked). `made`
+ *  lists the dirs a mkdir earlier in the line creates, shared with every
+ *  nested scope (`from` passes `alts` and `made` into a shell line). */
+const newScope = (cwd, tool = null, from = {}) => ({ dir: cwd || null, tool, alts: from.alts ?? [], stay: null, made: from.made ?? [] });
 
 /** The shell a nested command string runs in (see newScope). */
 const shellTool = (cmd) => (POSIX_SHELL.test(cmd) ? 'Bash' : /^(?:pwsh|powershell)$/i.test(cmd) ? 'PowerShell' : null);
@@ -1030,10 +1053,11 @@ function parens(p) {
   return net;
 }
 
-/** Every command a line runs, as { cmd, words, text, dir, tool, pipe, seg }:
+/** Every command a line runs, as { cmd, words, text, dir, alts, tool, pipe, seg }:
  *  `cmd` is the command word's basename, `dir` the payload cwd walked through
  *  the cd/pushd/popd clauses before it, in text order (moveTo; UNKNOWN_DIR
- *  once a target can't be read), `tool` the shell running it (see newScope),
+ *  once a target can't be read), `alts` the other dirs a failed cd may have
+ *  left it in (see newScope, #382), `tool` the shell running it (see newScope),
  *  `pipe` an identity shared by the commands of one pipeline and `seg` the
  *  command's place in it. Location clauses are consumed; a quoted command
  *  handed to a shell is expanded in place (eval/iex share this shell's
@@ -1063,23 +1087,30 @@ function commands(raw, scope) {
 function walkCommands(raw, scope) {
   const out = [];
   const caseDepths = []; // per open case block, the subshell depth inside it
-  // The dir before each open bash subshell (a ( … ) group, or a stage of a
-  // pipeline of several), innermost last: its close restores it.
+  // Where the shell was before each open bash subshell (a ( … ) group, or a
+  // stage of a pipeline of several), innermost last: its close restores it.
   const subshells = [];
+  const where = () => ({ dir: scope.dir, alts: scope.alts, stay: scope.stay });
   let closing = 0; // subshells the last clause closed
   const closeSubshells = () => {
     let outer;
     for (; closing > 0 && subshells.length; closing--) outer = subshells.pop();
     closing = 0;
     if (outer === undefined) return;
-    if (scope.tool === 'Bash') scope.dir = outer;
-    else if (scope.dir !== outer) scope.dir = UNKNOWN_DIR;
+    if (scope.tool === 'Bash') Object.assign(scope, outer);
+    else if (scope.dir !== outer.dir) scope.dir = UNKNOWN_DIR;
   };
   const pipeSeps = [];
   for (const [pi, p] of pipelines(raw, pipeSeps).entries()) {
+    // A separator other than `&&` after a failed cd's chain runs the next
+    // pipeline whether the cd worked or not: the shell may be in either dir.
+    if (pi > 0 && scope.stay && pipeSeps[pi] !== '&&') {
+      scope.alts = otherDirs(scope.dir, [...scope.alts, ...scope.stay]);
+      scope.stay = null;
+    }
     // A backgrounded pipeline (`cd x &`) runs as a job: its cd moves only the job.
     const job = pipeSeps[pi + 1] === '&';
-    const before = scope.dir;
+    const before = where();
     const pipe = {};
     const start = out.length;
     const blocks = [];
@@ -1098,6 +1129,7 @@ function walkCommands(raw, scope) {
       const wrappers = [];
       // The dir the call runs in: an env -C / --chdir moves it, not the scope (#427).
       let callDir = scope.dir;
+      let callAlts = scope.alts;
       let opens = 0; // ( … ) subshells opened at command position
       // A `(` after if/while/until opens a PowerShell condition, not a subshell.
       const countOpens = (lead) => {
@@ -1114,7 +1146,10 @@ function walkCommands(raw, scope) {
         const moved = {};
         const run = !WRAPPER.test(w[0]) && prefixRead(w, scope.tool, moved);
         if (run) {
-          if (moved.chdir !== undefined) callDir = toDir(callDir, moved.chdir);
+          if (moved.chdir !== undefined) {
+            callDir = toDir(callDir, moved.chdir);
+            callAlts = callAlts.map((d) => toDir(d, moved.chdir));
+          }
           wrappers.push(w[0]);
           w.splice(0, w.length, ...run);
           continue;
@@ -1131,7 +1166,7 @@ function walkCommands(raw, scope) {
       // A `|` in a pattern splits no pipeline stage.
       if (segs.length > 1 && !opens && pattern === null) opens = 1; // a bash stage is a subshell of its own
       if (scope.tool === 'PowerShell') opens = 0;
-      for (let i = 0; i < opens; i++) subshells.push(scope.dir);
+      for (let i = 0; i < opens; i++) subshells.push(where());
       if (opensCase) caseDepths.push(subshells.length);
       // A pattern's parens open or close no subshell.
       closing = opens - parens(c) + (pattern === null ? 0 : parens(pattern));
@@ -1177,7 +1212,18 @@ function walkCommands(raw, scope) {
       // PowerShell's select is Select-Object).
       if (/^for$/i.test(cmd) || (cmd === 'select' && w[2] === 'in') || /^done\)*$/.test(cmd)) continue;
       if (LOCATION.test(cmd)) {
-        scope.dir = moveTo(scope.dir, cmd, w.slice(1));
+        // A literal target that is no dir (a typo): the cd fails and the shell
+        // stays where it was, for whatever runs past the `&&` chain it heads (#382).
+        const stays = [];
+        const land = (d) => {
+          const to = moveTo(d, cmd, w.slice(1));
+          if (typeof to === 'string' && !enterable(to, scope.made)) stays.push(d);
+          return to;
+        };
+        const dir = land(scope.dir);
+        scope.alts = otherDirs(dir, scope.alts.map(land));
+        scope.dir = dir;
+        if (stays.length) scope.stay = [...(scope.stay ?? []), ...stays];
         continue;
       }
       // eval/iex run in this shell: they share its location.
@@ -1186,17 +1232,23 @@ function walkCommands(raw, scope) {
         continue;
       }
       if (shellTool(cmd)) {
-        if (shellRun) out.push(...inStage(commands(shellRun.join(' '), newScope(callDir, shellTool(cmd))), stage));
+        if (shellRun) out.push(...inStage(commands(shellRun.join(' '), newScope(callDir, shellTool(cmd), { alts: callAlts, made: scope.made })), stage));
         continue;
       }
-      out.push({ cmd, words: w, text: c, dir: callDir, tool: scope.tool, pipe, seg });
+      if (/^(?:mkdir|md)$/i.test(cmd)) {
+        for (const a of w.slice(1)) {
+          const made = a.startsWith('-') ? null : toDir(callDir, a);
+          if (typeof made === 'string') scope.made.push(made);
+        }
+      }
+      out.push({ cmd, words: w, text: c, dir: callDir, alts: otherDirs(callDir, callAlts), tool: scope.tool, pipe, seg });
     }
     // Every call this pipeline ran, nested ones too: an outer walk overwrites
     // this, so `top` ends as the outermost pipeline the call runs in.
     for (const o of out.slice(start)) o.top = pipe;
     if (job) {
       closeSubshells();
-      scope.dir = before;
+      Object.assign(scope, before);
     }
   }
   closeSubshells();
@@ -1239,34 +1291,39 @@ function isGate({ cmd, words: w }) {
 
 /** Every git call in a command, each with its subcommand, args, and the repo it
  *  runs in: the command's dir, then any `-C` on the call (an absolute one
- *  resolves an unknown dir; a relative one keeps it unknown). A null repo means
+ *  resolves an unknown dir; a relative one keeps it unknown), plus `alts`, the
+ *  repos it runs in if a cd before it failed (#382). A null repo means
  *  no info and UNKNOWN_DIR a cd the guard couldn't read: rule 1 counts both
  *  as shared, rule 6 fails open. `tool` is the shell (newScope). */
 export function gitCalls(raw, cwd, tool = null) {
   const out = [];
-  for (const { cmd, words: w, dir } of commands(raw, newScope(cwd, tool))) {
-    if (/^git$/i.test(cmd)) out.push(gitCall(w, dir));
+  for (const { cmd, words: w, dir, alts } of commands(raw, newScope(cwd, tool))) {
+    if (/^git$/i.test(cmd)) out.push(gitCall(w, dir, alts));
     else if (/^xargs$/i.test(cmd)) {
       // #327: through xargs, only the two git calls rules 1, 2 and 6 judge are read
       // (marked xargs: their paths come from stdin); every other payload stays
       // unread, as #291 left the runner readers.
       const run = xargsRun(w);
-      const g = run && /^git$/i.test(commandName(run[0])) ? gitCall(run, dir) : null;
+      const g = run && /^git$/i.test(commandName(run[0])) ? gitCall(run, dir, alts) : null;
       if (g && XARGS_GIT.has(g.sub)) out.push({ ...g, xargs: true });
     }
   }
   return out;
 }
 
-/** A git call's subcommand, args and repo, from its words (`git` first). */
-function gitCall(w, dir) {
+/** A git call's subcommand, args and repo, from its words (`git` first), and
+ *  `alts`, the other repos it may run in after a failed cd (#382). */
+function gitCall(w, dir, alts = []) {
   let repo = dir;
   let i = 1;
   for (; i < w.length && w[i].startsWith('-'); i++) {
-    if (w[i] === '-C' && w[i + 1] !== undefined) repo = toDir(repo, w[++i]);
-    else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
+    if (w[i] === '-C' && w[i + 1] !== undefined) {
+      const to = w[++i];
+      repo = toDir(repo, to);
+      alts = alts.map((d) => toDir(d, to));
+    } else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
   }
-  return { sub: w[i] || null, args: w.slice(i + 1), repo };
+  return { sub: w[i] || null, args: w.slice(i + 1), repo, alts: otherDirs(repo, alts) };
 }
 
 const XARGS_GIT = new Set(['add', 'checkout-index']);
@@ -2334,8 +2391,11 @@ function currentBranch(repo) {
  *  claude-config main checkout, as its block reason, or null. */
 export function branchRules(raw, cwd, tool = null) {
   for (const g of gitCalls(scrub(raw), cwd, tool)) {
-    const reason = callRule(g);
-    if (reason) return reason;
+    // Each repo the call may run in: a failed cd leaves the shell where it was (#382).
+    for (const repo of [g.repo, ...g.alts]) {
+      const reason = callRule({ ...g, repo });
+      if (reason) return reason;
+    }
   }
   return null;
 }
