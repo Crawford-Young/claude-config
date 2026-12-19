@@ -1017,6 +1017,37 @@ function enterable(p, made) {
 /** `dirs` without `dir` and without repeats. */
 const otherDirs = (dir, dirs) => [...new Set(dirs)].filter((d) => d !== dir);
 
+/** A `||` branch that ends the shell: its last command an exit or return,
+ *  alone or in a `{ … }` group (a `( … )` exit ends only its subshell). */
+const ENDS_SHELL = /(?:^|[;\n{]\s*)(?:exit|return)(?:\s+[\w$-]+)?\s*;?\s*\}?$/;
+const WORKTREE_ADD_VALUE = /^(?:-b|-B|--reason)$/;
+const CLONE_VALUE = /^(?:-o|--origin|-b|--branch|-u|--upload-pack|--reference|--reference-if-able|--separate-git-dir|--depth|--shallow-since|--shallow-exclude|-c|--config|--template|-j|--jobs|--filter|--server-option|--bundle-uri|--ref-format)$/;
+
+/** `args` less options, and the value each `value` option takes. */
+function operands(args, value) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--') return [...out, ...args.slice(i + 1)];
+    if (value.test(args[i])) i++;
+    else if (!args[i].startsWith('-')) out.push(args[i]);
+  }
+  return out;
+}
+
+/** The dirs a call run from `dir` creates, as far as its words are literal
+ *  (#382): mkdir/md's operands, `git worktree add`'s path and `git clone`'s
+ *  explicit dir. `worktree.mjs new` is not read: its path (workspace
+ *  `.worktrees/<repo>-<slug>`) sits in no repo at hook time, where rule 1
+ *  fails closed whether or not the cd is read as failed. */
+function madeBy(cmd, w, dir) {
+  if (/^(?:mkdir|md)$/i.test(cmd)) return w.slice(1).filter((a) => !a.startsWith('-')).map((a) => toDir(dir, a));
+  if (!/^git$/i.test(cmd)) return [];
+  const { sub, args, repo } = gitCall(w, dir);
+  const path =
+    sub === 'worktree' && args[0] === 'add' ? operands(args.slice(1), WORKTREE_ADD_VALUE)[0] : sub === 'clone' ? operands(args, CLONE_VALUE)[1] : undefined;
+  return path === undefined ? [] : [toDir(repo, path)];
+}
+
 /** A copy of `scope` for a substitution, which runs in a subshell: its cd moves the copy only. */
 const scopeCopy = (scope) => ({ ...scope });
 
@@ -1026,10 +1057,11 @@ const scopeCopy = (scope) => ({ ...scope });
  *  unknown). `alts` are the other dirs the shell may be in (#382): a cd to a
  *  literal target that is no dir fails and leaves the shell where it was.
  *  `stay` holds those dirs until a separator other than `&&` ends the chain
- *  the failed cd heads (what `&&` joins runs only if the cd worked). `made`
- *  lists the dirs a mkdir earlier in the line creates, shared with every
+ *  the failed cd heads (what `&&` joins runs only if the cd worked);
+ *  `stayCond` marks a cd that is an if/elif/while condition. `made` lists
+ *  the dirs a call earlier in the line creates (madeBy), shared with every
  *  nested scope (`from` passes `alts` and `made` into a shell line). */
-const newScope = (cwd, tool = null, from = {}) => ({ dir: cwd || null, tool, alts: from.alts ?? [], stay: null, made: from.made ?? [] });
+const newScope = (cwd, tool = null, from = {}) => ({ dir: cwd || null, tool, alts: from.alts ?? [], stay: null, stayCond: false, made: from.made ?? [] });
 
 /** The shell a nested command string runs in (see newScope). */
 const shellTool = (cmd) => (POSIX_SHELL.test(cmd) ? 'Bash' : /^(?:pwsh|powershell)$/i.test(cmd) ? 'PowerShell' : null);
@@ -1091,7 +1123,7 @@ function walkCommands(raw, scope) {
   // Where the shell was before each open bash subshell (a ( … ) group, or a
   // stage of a pipeline of several), innermost last: its close restores it.
   const subshells = [];
-  const where = () => ({ dir: scope.dir, alts: scope.alts, stay: scope.stay });
+  const where = () => ({ dir: scope.dir, alts: scope.alts, stay: scope.stay, stayCond: scope.stayCond });
   let closing = 0; // subshells the last clause closed
   const closeSubshells = () => {
     let outer;
@@ -1105,9 +1137,17 @@ function walkCommands(raw, scope) {
   for (const [pi, p] of pipelines(raw, pipeSeps).entries()) {
     // A separator other than `&&` after a failed cd's chain runs the next
     // pipeline whether the cd worked or not: the shell may be in either dir.
+    // A `||` branch that ends the shell (`|| exit 1`, `|| { …; exit; }`) ends
+    // the failed cd's world instead. When the cd is an if/elif/while
+    // condition, its body runs only if the cd worked: both dirs meet again at
+    // the else, elif, fi or done.
     if (pi > 0 && scope.stay && pipeSeps[pi] !== '&&') {
-      scope.alts = otherDirs(scope.dir, [...scope.alts, ...scope.stay]);
-      scope.stay = null;
+      const text = p.trim();
+      if (pipeSeps[pi] === '||' && ENDS_SHELL.test(text)) scope.stay = null;
+      else if (!scope.stayCond || /^(?:else|elif|fi|done)\b/.test(text)) {
+        scope.alts = otherDirs(scope.dir, [...scope.alts, ...scope.stay]);
+        scope.stay = null;
+      }
     }
     // A backgrounded pipeline (`cd x &`) runs as a job: its cd moves only the job.
     const job = pipeSeps[pi + 1] === '&';
@@ -1224,7 +1264,10 @@ function walkCommands(raw, scope) {
         const dir = land(scope.dir);
         scope.alts = otherDirs(dir, scope.alts.map(land));
         scope.dir = dir;
-        if (stays.length) scope.stay = [...(scope.stay ?? []), ...stays];
+        if (stays.length) {
+          scope.stay = [...(scope.stay ?? []), ...stays];
+          scope.stayCond = /^(?:if|elif|while)$/i.test(wrappers[wrappers.length - 1] ?? '');
+        }
         continue;
       }
       // eval/iex run in this shell: they share its location.
@@ -1236,12 +1279,7 @@ function walkCommands(raw, scope) {
         if (shellRun) out.push(...inStage(commands(shellRun.join(' '), newScope(callDir, shellTool(cmd), { alts: callAlts, made: scope.made })), stage));
         continue;
       }
-      if (/^(?:mkdir|md)$/i.test(cmd)) {
-        for (const a of w.slice(1)) {
-          const made = a.startsWith('-') ? null : toDir(callDir, a);
-          if (typeof made === 'string') scope.made.push(made);
-        }
-      }
+      for (const made of madeBy(cmd, w, callDir)) if (typeof made === 'string') scope.made.push(made);
       out.push({ cmd, words: w, text: c, dir: callDir, alts: otherDirs(callDir, callAlts), tool: scope.tool, pipe, seg });
     }
     // Every call this pipeline ran, nested ones too: an outer walk overwrites

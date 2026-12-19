@@ -81,8 +81,13 @@ fixed false verdict; change them only with a test:
   `&&` chain that cd heads (after `;`, a newline or `||`) is judged in both
   dirs, so `cd <worktree>/typo; git add -A` from a main checkout is rule 1 and
   `cd /typo; git commit` from the claude-config main checkout is rule 6, while
-  `cd /typo && git commit` is neither (#382). A dir an earlier `mkdir`/`md` in
-  the line names, or an ancestor of one, counts as there. A bash `( … )` subshell, pipeline stage or
+  `cd /typo && git commit` is neither (#382); nor is a call past `cd X || exit 1`
+  (an `||` branch ending in `exit`/`return`, alone or in `{ … }`) or inside
+  `if cd X; then … fi` / `while cd X; do … done` (both dirs from the
+  else/elif/fi/done on). A dir an earlier `mkdir`/`md`, `git worktree add` or
+  `git clone <url> <dir>` in the line names, or an ancestor of one, counts as
+  there; `worktree.mjs new`'s path is not read (it sits in no repo at hook
+  time, where rule 1 fails closed anyway). A bash `( … )` subshell, pipeline stage or
   background job keeps its cd to itself; PowerShell runs a group and a stage
   in place. Rule 1 counts an unknown dir as a shared checkout (use a literal
   path); rule 6 does not judge a call there, so a mistyped `cd C:\…; git commit`

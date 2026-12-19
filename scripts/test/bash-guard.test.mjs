@@ -918,6 +918,48 @@ test('#382: rule 1 judges a sweep after a failed cd in the dir the shell stays i
   assert.equal(hookRc('cd no-such-dir; git add -A', wt, 'Bash', h, env), 0, 'a relative typo inside the worktree');
 });
 
+test('#382 review: a dir git clone or git worktree add names earlier in the line counts as there', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  for (const c of [
+    `git clone u ${join(wt, 'cl')}; cd ${join(wt, 'cl')}; git add -A`,
+    `git clone --depth 1 -b main u ${join(wt, 'cl')}\ncd ${join(wt, 'cl')}\ngit add -A`,
+    `git worktree add ${join(wt, 'sub')} -b n; cd ${join(wt, 'sub')}; git add -A`,
+    `git -C ${wt} worktree add -b n sub; cd ${join(wt, 'sub')}; git add -A`, // relative to -C
+  ]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 0, c);
+  }
+  // No explicit dir, or no add: nothing named, so the failed cd still leaves the shell in cfg.
+  for (const c of [`git clone u; cd ${join(wt, 'cl')}; git add -A`, `git worktree list ${join(wt, 'sub')}; cd ${join(wt, 'sub')}; git add -A`]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 2, c);
+  }
+});
+
+test('#382 review: a failed cd whose || branch ends the shell, or that heads an if/while, is not judged past it', () => {
+  const { h, cfg, wt } = cfgLayout();
+  const env = { CLAUDE_CONFIG_REPO: cfg };
+  const nope = join(wt, 'no-such-dir');
+  for (const c of [
+    `cd ${nope} || exit 1; git add -A`,
+    `cd ${nope} || exit\ngit add -A`,
+    `cd ${nope} || { echo no; exit 1; }; git add -A`,
+    `cd ${nope} || return; git add -A`,
+    `if cd ${nope}; then git add -A; fi`,
+    `while cd ${nope}; do git add -A; done`,
+  ]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 0, c);
+  }
+  for (const c of [
+    `cd ${nope} || (exit 1); git add -A`, // a subshell's exit ends only the subshell
+    `cd ${nope} || echo no; git add -A`,
+    `if cd ${nope}; then echo; fi; git add -A`,
+    `if ! cd ${nope}; then git add -A; fi`,
+    `if cd ${nope}; then echo; else git add -A; fi`,
+  ]) {
+    assert.equal(hookRc(c, cfg, 'Bash', h, env), 2, c);
+  }
+});
+
 test('#382: rule 6 judges a commit after a failed cd on the claude-config main checkout, unless && skips it', () => {
   const { h, cfg, wt } = cfgLayout();
   const env = { CLAUDE_CONFIG_REPO: cfg };
