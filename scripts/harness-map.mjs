@@ -107,7 +107,7 @@ if (isMain(import.meta.url)) {
     const args = parseArgs(process.argv.slice(3));
     let files = args._;
     if (typeof args.base === 'string') {
-      const r = spawnSync('git', ['diff', '--name-only', args.base, 'HEAD'], { encoding: 'utf8' });
+      const r = spawnSync('git', ['diff', '--name-only', '--no-renames', args.base, 'HEAD'], { encoding: 'utf8' });
       if (r.status !== 0) {
         console.error(`harness-map consumers: git diff ${args.base} HEAD failed:\n${r.stderr}`);
         process.exit(1);
