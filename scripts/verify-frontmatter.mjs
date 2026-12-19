@@ -117,6 +117,22 @@ const CAPS = {
     'workspace/apps/CLAUDE.md': 2304,
     'workspace/cloud/CLAUDE.md': 2560,
   },
+  // #387: every other file loaded each session or each dispatch. Keys are `agents/<name>` (under
+  // the agents root) or `rules/<name>` (under the workspace root); each is its size after the
+  // #371/#376/#383 cuts, rounded up to the next 128/256 B. Files with no entry fall to the default.
+  files: {
+    'agents/ROUTING.md': 10240,
+    'agents/implementer-opus.md': 5632,
+    'agents/implementer.md': 5632,
+    'agents/recon.md': 3840,
+    'agents/reviewer.md': 5120,
+    'agents/tester.md': 3840,
+    'agents/unit.md': 7168,
+    'rules/dependencies.md': 1280,
+    'rules/testing-traps.md': 256,
+  },
+  defaultAgentBytes: 7168,
+  defaultRuleBytes: 1280,
 };
 
 /** UTF-8 byte length of a string, CRLF normalized to LF first so Windows checkouts and CI agree. */
@@ -388,6 +404,36 @@ function checkClaudeMdCaps(workspaceRoot) {
 }
 
 /**
+ * Byte caps (#387) for agents/*.md (incl. ROUTING.md) and rules/**.md, per CAPS.files with the
+ * CAPS.default* fallbacks. Returns { problems, over } — `over` is every file past its cap.
+ */
+function checkResidentFileCaps(agentsRoot, workspaceRoot) {
+  const problems = [];
+  const over = [];
+  const measure = (dir, prefix, fallback) => {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) return;
+    const names = readdirSync(dir, { recursive: true }).map(String).filter((n) => n.endsWith('.md'));
+    for (const name of names.sort()) {
+      const rel = `${prefix}/${name.replace(/\\/g, '/')}`;
+      const cap = CAPS.files[rel] ?? fallback;
+      const bytes = byteLength(readFileSync(join(dir, name), 'utf8'));
+      if (bytes > cap) {
+        over.push({ rel, bytes, cap });
+        problems.push(`${rel}: ${bytes} B, over the cap of ${cap} B`);
+      }
+    }
+  };
+  measure(agentsRoot, 'agents', CAPS.defaultAgentBytes);
+  measure(join(workspaceRoot, 'rules'), 'rules', CAPS.defaultRuleBytes);
+  return { problems, over };
+}
+
+/** Every CLAUDE.md past its cap, as { rel, bytes, cap } (the session-start report). */
+function claudeMdOver(workspaceRoot) {
+  return checkClaudeMdCaps(workspaceRoot).sizes.filter((s) => s.bytes > s.cap);
+}
+
+/**
  * Whether a rule's body holds an @-import: `@path` at line start or after whitespace (an email
  * has neither), outside fenced blocks and code spans, which Claude Code does not expand.
  */
@@ -477,6 +523,13 @@ function measureSyncedRoot(root) {
   return { count, bytes };
 }
 
+if (argv.includes('--over-cap')) {
+  // session-start.mjs (#387): just the over-cap capped files as JSON; the full gate stays below.
+  const over = [...claudeMdOver(WORKSPACE_ROOT), ...checkResidentFileCaps(AGENTS_ROOT, WORKSPACE_ROOT).over];
+  console.log(JSON.stringify(over));
+  process.exit(0);
+}
+
 const skillEntries = enumerateSkills(SKILLS_ROOT);
 const skillsResult = checkRoot(skillEntries);
 const agentsResult = checkRoot(enumerateAgents(AGENTS_ROOT));
@@ -543,6 +596,7 @@ const residentProblems = [
   ...descriptionCapResult.problems,
   ...skillIndexResult.problems,
   ...claudeMdCapResult.problems,
+  ...checkResidentFileCaps(AGENTS_ROOT, WORKSPACE_ROOT).problems,
 ];
 if (residentProblems.length > 0) {
   console.error(`\n--- RESIDENT BYTE CAP EXCEEDED (${residentProblems.length}) — BLOCKER ---`);
