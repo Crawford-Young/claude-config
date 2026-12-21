@@ -70,3 +70,12 @@ Storebound split into two playlists; the round-1 Storebound line above was repla
 - Poems: Poems I wrote.
 
 Pattern note (from picks, not adjectives): "<Game> clips from stream." is the base; callbacks to the user's own Short titles got picked (Prayers up for the AK, Average lurk experience, We share one brain cell). When the user wrote their own, it was an inside joke with zero explanation, lowercase ("tim is a npc"), or a plain literal fact ("1400 rated player").
+
+## Channel trailer spoken script (2026-12-19, user pick, zero trims)
+
+I'm CarsickYak. Mostly playing games with my friends and talking about whatever comes up.
+Sometimes we actually know what we're doing.
+Usually we don't.
+That's pretty much the whole channel. Stick around if you want.
+
+Note: `chief vibe officer` stays bio-only (user feedback: "sounds bad when i say it but is a good bio").

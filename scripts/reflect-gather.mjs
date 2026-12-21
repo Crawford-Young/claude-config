@@ -14,7 +14,8 @@
 // worked several): it overrides the name's number, and the `<prefix>#N` form then
 // takes each repo's directory name. Every agent run under a kept window comes too, whatever its
 // own charge (audit.mjs --with-agents), listed per charge: a batch director (topic charge) gathers
-// with the agents it ran (issue charges), and its Time covers each kept window (#389).
+// with the agents it ran (issue charges), and its Time covers each kept window (#389). Its repo
+// activity and debt sections then take only commits naming those issue charges, listed per charge (#397).
 // A bare-day (YYYY-MM-DD) --since also scopes the audit to windows from that day on, so a director
 // name reused across batches gathers one batch (#422); a rev scopes only the repo activity.
 
@@ -22,7 +23,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderMarkdown } from './audit-lib.mjs';
-import { chargeKey, die, git, isMain, log, parseAgentName, parseArgs } from './lib.mjs';
+import { BARE_DAY, chargeKey, die, git, isMain, log, parseAgentName, parseArgs } from './lib.mjs';
 
 /** What to print and exit with when the audit spawn failed — a spawn that never
  *  started has null stderr and status, so fall back to its error. */
@@ -82,12 +83,25 @@ export function namesIssue(message, { prefix, issue }) {
   return new RegExp(`\\(#${issue}\\)|(?<![\\w-])${escapeRe(prefix)}#${issue}(?!\\d)|^(?:refs|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b.*?(?<![\\w-])#${issue}(?!\\d)`, 'im').test(message);
 }
 
-/** Commits of `repo` since `since`, split into those whose message names the unit's issue and a count of the rest. */
-export function unitCommits(repo, since, unit) {
-  const rows = git(repo, ['log', '--format=%h%x00%s%x00%b%x1e', '--no-decorate', `--since=${since}`]).out.split('\x1e').map((r) => r.trim()).filter(Boolean)
+/** Commits of `repo` since `since`, each as { sha, subject, body }. */
+function windowCommits(repo, since) {
+  return git(repo, ['log', '--format=%h%x00%s%x00%b%x1e', '--no-decorate', `--since=${since}`]).out.split('\x1e').map((r) => r.trim()).filter(Boolean)
     .map((row) => { const [sha, subject, body] = row.split('\0'); return { sha, subject, body }; });
-  const commits = rows.filter((c) => namesIssue(`${c.subject}\n${c.body}`, unit)).map(({ sha, subject }) => ({ sha, subject }));
-  return { commits, other: rows.length - commits.length };
+}
+
+/** The issue units among a gathered report's charge names, each { charge, prefix, issue }: the agents a
+ *  topic-charged batch director ran (#397). The director's own key and any non-issue charge are no unit. */
+export function chargeUnits(names, ownKey) {
+  return names.filter((n) => n !== ownKey).flatMap((charge) => { const u = parseUnit(charge); return u ? [{ charge, ...u }] : []; });
+}
+
+/** Commits of `repo` since `since` per unit, each commit under every unit it names, plus their union and a count of
+ *  the commits naming none. */
+export function groupedCommits(repo, since, units) {
+  const rows = windowCommits(repo, since);
+  const groups = units.map((u) => ({ ...u, commits: rows.filter((c) => namesIssue(`${c.subject}\n${c.body}`, u)).map(({ sha, subject }) => ({ sha, subject })) }));
+  const union = [...new Map(groups.flatMap((g) => g.commits).map((c) => [c.sha, c])).values()];
+  return { groups, commits: union, other: rows.length - union.length };
 }
 
 /** Files touched by, and a one-line diffstat of, exactly these commits. */
@@ -107,8 +121,6 @@ export function debtSection(repo, touched, run = spawnSync) {
 
 /** Files touched by every commit since `since` — the unattributed fallback for a name with no issue number. */
 const whole = (repo, since) => [...new Set(git(repo, ['log', '--name-only', '--format=', `--since=${since}`]).out.split('\n').filter(Boolean))];
-
-const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const minutes = (ms) => `${Math.round(ms / 60e3)} min`;
 
@@ -135,6 +147,7 @@ function main() {
     process.stderr.write(text);
     process.exit(code);
   }
+  if (audit.stderr) process.stderr.write(audit.stderr); // audit's warnings (#436 stray window) survive a clean run
   const report = JSON.parse(audit.stdout);
   const key = chargeKey(name); // audit's charge rows are keyed the same way
   const unit = report.names.find((g) => g.name === key);
@@ -159,16 +172,19 @@ function main() {
   const attributed = new Map();
   for (const repo of repos) {
     log(`\n### ${repo} (branch ${git(repo, ['branch', '--show-current']).out || 'detached'})`);
-    const unitId = args.issue ? { prefix: basename(repo), issue: args.issue } : parsed;
-    if (unitId) {
-      const { commits, other } = unitCommits(repo, since, unitId);
+    const own = args.issue ? { prefix: basename(repo), issue: args.issue } : parsed;
+    const units = own ? [{ charge: null, ...own }] : chargeUnits(report.names.map((g) => g.name), key); // a topic charge takes its agents' issues (#397)
+    if (units.length) {
+      const { groups, commits, other } = groupedCommits(repo, since, units);
       const changes = commitChanges(repo, commits);
-      attributed.set(repo, { files: changes.files, issue: unitId.issue, none: !commits.length });
+      attributed.set(repo, { files: changes.files, issue: units.map((u) => `#${u.issue}`).join(', '), none: !commits.length });
+      const ids = units.map((u) => `#${u.issue}`).join(', ');
       if (commits.length) {
-        log(commits.map((c) => `${c.sha} ${c.subject}`).join('\n'));
+        if (own) log(commits.map((c) => `${c.sha} ${c.subject}`).join('\n'));
+        else for (const g of groups) if (g.commits.length) log(`\n#### ${g.charge}\n${g.commits.map((c) => `${c.sha} ${c.subject}`).join('\n')}`);
         log(changes.summary);
-        if (other) log(`(${other} other commit(s) in the window, not naming #${unitId.issue})`);
-      } else log(`no commits naming #${unitId.issue} since ${day} (${other} other commit(s) in the window)`);
+        if (other) log(own ? `(${other} other commit(s) in the window, not naming ${ids})` : `(${other} other commit(s) in the window, naming none of the batch's issues)`);
+      } else log(`no commits naming ${ids} since ${day} (${other} other commit(s) in the window)`);
     } else {
       const shortlog = git(repo, ['log', '--oneline', '--no-decorate', `--since=${since}`]);
       const stat = git(repo, ['diff', '--stat', `HEAD@{${since}}`, 'HEAD']);
@@ -187,7 +203,7 @@ function main() {
   for (const repo of repos) {
     log(`\n### ${repo}`);
     const a = attributed.get(repo);
-    if (a?.none) log(`(no commits naming #${a.issue}, so no debt matched)`);
+    if (a?.none) log(`(no commits naming ${a.issue}, so no debt matched)`);
     else log(debtSection(repo, a ? a.files : whole(repo, since), spawnSync));
   }
 }

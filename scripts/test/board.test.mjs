@@ -93,7 +93,12 @@ else if (a[0] === 'project' && a[1] === 'item-add') out(fx.addIds?.[a[a.indexOf(
 else if (a[0] === 'project' && a[1] === 'item-edit') { st.option = a[a.indexOf('--single-select-option-id') + 1]; save(); }
 else if (a[0] === 'api') {
   const q = a.find((x) => x.startsWith('query=')) ?? '';
-  if (q.includes('node(id')) {
+  const fieldsFail = (kind) => { if (fx.fieldsFail === kind) { process.stderr.write('GraphQL: Field ' + kind + " doesn't exist\\nsecond line\\n"); process.exit(1); } };
+  if (q.includes('setIssueFieldValue')) fieldsFail('setIssueFieldValue');
+  else if (q.includes('issueFields(')) fieldsFail('issueFields');
+  if (q.includes('setIssueFieldValue')) out({ data: { setIssueFieldValue: { issue: { id: 'I_x' } } } });
+  else if (q.includes('issueFields(')) out({ data: { repository: { issueFields: { nodes: fx.fields ?? [] }, issue: { id: 'I_node', issueFieldValues: { nodes: fx.values ?? [] } } } } });
+  else if (q.includes('node(id')) {
     const name = fx.readback ?? (fx.options[st.option] ?? null);
     out({ data: { node: { fieldValueByName: name ? { name } : null } } });
   } else if (q.includes('projectV2(number')) out(page('boardPages'));
@@ -126,6 +131,113 @@ test('start labels the issue, adds it, sets In Progress, reads back and prints t
   assert.equal(edit[edit.indexOf('--id') + 1], 'PVTI_149');
   assert.equal(edit[edit.indexOf('--single-select-option-id') + 1], STATUS['in-progress'].id);
   assert.ok(calls.some((c) => c[0] === 'api' && c.some((x) => x.includes('node(id'))), 'read back by node id');
+});
+
+// Issue fields (#396): ids are the fixture's own, so a hardcoded id would miss them.
+const FIELDS = [
+  { id: 'IFD_start', name: 'Start date' },
+  { id: 'IFD_target', name: 'Target date' },
+  { id: 'IFSS_prio', name: 'Priority', options: ['Urgent', 'High', 'Medium', 'Low'].map((name) => ({ id: `OPT_${name}`, name })) },
+  { id: 'IFSS_effort', name: 'Effort', options: [{ id: 'OPT_S', name: 'S' }] },
+];
+const pad = (n) => String(n).padStart(2, '0');
+const now = new Date();
+const TODAY = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+const fieldWrites = (calls) => calls.filter((c) => c[0] === 'api' && c.some((x) => x.includes('setIssueFieldValue')));
+const fieldsLine = (stdout) => stdout.split(/\r?\n/).find((l) => l.startsWith('Fields: '));
+
+test('start stamps an empty Start date with today, in one write keyed by ids from issueFields', () => {
+  const stub = ghStub({ options: OPTIONS, fields: FIELDS });
+  const r = runBoard(['start', 'claude-config#149'], stub);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fieldsLine(r.stdout), `Fields: claude-config#149 Start date ${TODAY} (set), Priority empty, Target date empty`);
+  const calls = stub.calls();
+  const read = calls.find((c) => c[0] === 'api' && c.some((x) => x.includes('issueFields(')));
+  assert.ok(read.includes('owner=Crawford-Young') && read.includes('repo=claude-config') && read.includes('number=149'), read.join(' '));
+  const writes = fieldWrites(calls);
+  assert.equal(writes.length, 1);
+  const q = writes[0].find((x) => x.startsWith('query='));
+  assert.match(q, /issueId:"I_node"/);
+  assert.match(q, new RegExp(`\\{fieldId:"IFD_start", dateValue:"${TODAY}"\\}`));
+  assert.doesNotMatch(q, /IFD_target|IFSS_prio|IFSS_effort/);
+});
+
+test('start never overwrites a set Start date and keeps fields its flags do not name', () => {
+  const values = [
+    { value: '2026-11-02', field: { id: 'IFD_start' } },
+    { name: 'Low', field: { id: 'IFSS_prio' } },
+    { value: '2027-03-01', field: { id: 'IFD_target' } },
+  ];
+  const stub = ghStub({ options: OPTIONS, fields: FIELDS, values });
+  const r = runBoard(['start', 'claude-config#149'], stub);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fieldsLine(r.stdout), 'Fields: claude-config#149 Start date 2026-11-02, Priority Low, Target date 2027-03-01');
+  assert.equal(fieldWrites(stub.calls()).length, 0);
+});
+
+test('start --priority and --target set those fields, replacing a value already there', () => {
+  const values = [{ value: '2026-11-02', field: { id: 'IFD_start' } }, { name: 'Low', field: { id: 'IFSS_prio' } }];
+  const stub = ghStub({ options: OPTIONS, fields: FIELDS, values });
+  const r = runBoard(['start', 'claude-config#149', '--priority', 'high', '--target', '2027-01-15'], stub);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(fieldsLine(r.stdout), 'Fields: claude-config#149 Start date 2026-11-02, Priority High (set), Target date 2027-01-15 (set)');
+  const writes = fieldWrites(stub.calls());
+  assert.equal(writes.length, 1);
+  const q = writes[0].find((x) => x.startsWith('query='));
+  assert.match(q, /\{fieldId:"IFSS_prio", singleSelectOptionId:"OPT_High"\}/);
+  assert.match(q, /\{fieldId:"IFD_target", dateValue:"2027-01-15"\}/);
+  assert.doesNotMatch(q, /IFD_start/);
+});
+
+test('start on a repo without the issue fields still starts and says so', () => {
+  const stub = ghStub({ options: OPTIONS, fields: [FIELDS[3]] });
+  const r = runBoard(['start', 'strate#3'], stub);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^Board: strate#3 -> In Progress$/m);
+  assert.equal(fieldsLine(r.stdout), 'Fields: strate#3 none set: the repo has no Start date, Priority or Target date issue field');
+  assert.equal(fieldWrites(stub.calls()).length, 0);
+});
+
+test('start with a bad --priority or --target exits nonzero before any gh call', () => {
+  for (const flags of [['--priority', 'Critical'], ['--priority'], ['--target', '2027-1-15'], ['--target', '2027-02-30'], ['--target', '2027-13-01'], ['--target']]) {
+    const stub = ghStub({ options: OPTIONS, fields: FIELDS });
+    const r = runBoard(['start', 'claude-config#149', ...flags], stub);
+    assert.notEqual(r.status, 0, flags.join(' '));
+    assert.match(r.stderr, /--(priority|target)/, flags.join(' '));
+    assert.deepEqual(stub.calls(), [], flags.join(' '));
+  }
+});
+
+test('start --priority on a repo without that field or option starts, writes the rest, then exits nonzero', () => {
+  const cases = [
+    [[FIELDS[0]], `Fields: claude-config#149 Start date ${TODAY} (set), Priority no field, Target date no field`, 1],
+    [[{ ...FIELDS[2], options: [{ id: 'OPT_P0', name: 'P0' }] }], 'Fields: claude-config#149 Start date no field, Priority no Urgent option, Target date no field', 0],
+  ];
+  for (const [fields, line, nWrites] of cases) {
+    const stub = ghStub({ options: OPTIONS, fields });
+    const r = runBoard(['start', 'claude-config#149', '--priority', 'Urgent'], stub);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Priority/);
+    assert.match(r.stdout, /^Board: claude-config#149 -> In Progress$/m);
+    assert.equal(fieldsLine(r.stdout), line);
+    const calls = stub.calls();
+    assert.equal(verb(calls, 'issue', 'edit').length, 1, 'labelled');
+    assert.equal(verb(calls, 'project', 'item-edit').length, 1, 'In Progress');
+    assert.equal(fieldWrites(calls).length, nWrites);
+  }
+});
+
+test('a failing issue-fields read or write never fails start: label + In Progress, then a not-set line', () => {
+  for (const fieldsFail of ['issueFields', 'setIssueFieldValue']) {
+    const stub = ghStub({ options: OPTIONS, fields: FIELDS, fieldsFail });
+    const r = runBoard(['start', 'claude-config#149', '--priority', 'High'], stub);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^Board: claude-config#149 -> In Progress$/m);
+    assert.equal(fieldsLine(r.stdout), `Fields: claude-config#149 not set: GraphQL: Field ${fieldsFail} doesn't exist`);
+    const calls = stub.calls();
+    assert.equal(verb(calls, 'issue', 'edit').length, 1, 'labelled');
+    assert.equal(verb(calls, 'project', 'item-edit').length, 1, 'In Progress');
+  }
 });
 
 test('a read-back that disagrees exits nonzero', () => {

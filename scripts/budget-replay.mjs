@@ -171,23 +171,27 @@ export async function replayRun(records, prices) {
 }
 
 /** $ of request q if its context were newDepth tokens. The restart request writes the whole
- *  context (at 1h when q's own writes were 1h, else 5m); a later one keeps its own writes and
- *  input and reads the rest. Output is unchanged. null when the model has no price. */
+ *  context, split across 5m and 1h in the mix of q's own writes (5m when it wrote none); a later
+ *  one keeps its own writes and input and reads the rest. Input and output are unchanged. null
+ *  when the model has no price. */
 function repriceUsd(q, newDepth, restart, prices) {
   const input = q.u.input_tokens || 0, [w5, w1] = writesOf(q.u);
   const out = { input_tokens: input, output_tokens: q.u.output_tokens || 0 };
+  const write = Math.max(0, newDepth - input), at1h = w5 + w1 ? (write * w1) / (w5 + w1) : 0;
   const usage = restart
-    ? { ...out, cache_creation: { ephemeral_5m_input_tokens: w1 ? 0 : Math.max(0, newDepth - input), ephemeral_1h_input_tokens: w1 ? Math.max(0, newDepth - input) : 0 } }
+    ? { ...out, cache_creation: { ephemeral_5m_input_tokens: write - at1h, ephemeral_1h_input_tokens: at1h } }
     : { ...out, cache_read_input_tokens: Math.max(0, newDepth - input - w5 - w1), cache_creation: { ephemeral_5m_input_tokens: w5, ephemeral_1h_input_tokens: w1 } };
   return priceUsage(usage, q.model, prices).usd;
 }
 
-/** One cap's figures for a window's requests [{ q, depth, usd }] in order. The requests sent
- *  above the cap are priced as paid (actual) and as if the window had been cleared just
- *  before the first of them (counterfactual): the fresh window's context is the window's own
- *  first request (system prompt, CLAUDE.md, tools: what any new window opens with) plus the
- *  growth since the last request under the cap; the restart request writes all of it, later
- *  ones read what the restart wrote and keep their own writes. A window whose first request is
+/** One cap's figures for a window's requests [{ q, depth, usd }] in order. The requests from the
+ *  first one above the cap on (those dipping back under it included: the clear already happened)
+ *  are priced as paid (actual) and as if the window had been cleared just before the first of
+ *  them (counterfactual): the fresh window's context is the window's own first request (system
+ *  prompt, CLAUDE.md, tools: what any new window opens with) plus the growth since the last
+ *  request under the cap; the restart request writes all of it, later ones read what the restart
+ *  wrote and keep their own writes. The restart is the first priced request, so an unpriced
+ *  crossing request passes the write on rather than drop it. A window whose first request is
  *  already above the cap has no clear to price (startedAbove). Unpriced models are counted,
  *  never priced as $0. */
 function capFigures(reqs, cap, prices) {
@@ -195,37 +199,39 @@ function capFigures(reqs, cap, prices) {
   const c = reqs.findIndex((r) => r.depth > cap);
   if (c <= 0) return out;
   const [base, before] = [reqs[0].depth, reqs[c - 1].depth];
-  reqs.slice(c).forEach((r, i) => {
-    if (r.depth <= cap) return;
-    const fresh = repriceUsd(r.q, Math.max(base, base + r.depth - before), i === 0, prices);
-    if (r.usd === null || fresh === null) return void out.unpriced++;
+  for (const r of reqs.slice(c)) {
+    const fresh = repriceUsd(r.q, Math.max(base, base + r.depth - before), out.requests === 0, prices);
+    if (r.usd === null || fresh === null) {
+      out.unpriced++;
+      continue;
+    }
     out.requests++;
     out.actual += r.usd;
     out.counterfactual += fresh;
-  });
+  }
   return out;
 }
+
+/** A main-session request's key, or null for a record that is not one (sidechain, no usage, `<synthetic>`). */
+const mainKey = (rec) => (rec?.type !== 'assistant' || rec.isSidechain || !rec.message?.usage || rec.message.model === '<synthetic>' ? null : rec.requestId || rec.message.id || rec.uuid);
 
 /** The context windows of one main-session transcript (any async iterable of records). A window
  *  is a run of requests; a request whose context is under CLEAR_DROP of the previous one's
  *  (a /compact, or a /clear that kept the file) starts a new one. Sidechain records and requests
- *  already in `seen` (a resumed session replays its parent's) are skipped; `seen` gains the
- *  keys taken. Each window: { requests, peak, usd (null if any request is unpriced), pricedUsd,
- *  unpriced, first, caps: capFigures per CAPS }. */
-export async function mainWindows(records, prices, seen = new Set()) {
+ *  in `skip` (another file's: mainSessions) are skipped. Each window: { requests, peak, usd (null
+ *  if any request is unpriced), pricedUsd, unpriced, first, caps: capFigures per CAPS }. */
+export async function mainWindows(records, prices, skip = new Set()) {
   const reqs = new Map();
   const stamp = new Map();
   for await (const rec of records) {
-    if (rec?.type !== 'assistant' || rec.isSidechain) continue;
-    const key = rec.requestId || rec.message?.id || rec.uuid;
-    if (seen.has(key) && !reqs.has(key)) continue;
+    const key = mainKey(rec);
+    if (key == null || skip.has(key)) continue;
     const took = takeRequest(reqs, rec);
     if (took?.isNew) stamp.set(took.key, stampOf(rec));
   }
   const groups = [];
   let prev = null;
   for (const [key, q] of reqs) {
-    seen.add(key);
     const depth = depthOf(q.u);
     if (!groups.length || depth < CLEAR_DROP * prev) groups.push([]);
     groups.at(-1).push({ q, depth, usd: priceUsage(q.u, q.model, prices).usd, at: stamp.get(key) });
@@ -247,6 +253,34 @@ export async function mainWindows(records, prices, seen = new Set()) {
   });
 }
 
+/** Every main-session window of `files` ([{ file, sessionId }], any order). A resumed session
+ *  replays its parent's requests, so a request held by several files goes to the one holding the
+ *  most requests (the longer chain; ties to the lower sessionId), whatever order they come in. */
+export async function mainSessions(files, prices) {
+  const owner = new Map(), size = new Map();
+  const better = (a, b) => size.get(a.file) > size.get(b.file) || (size.get(a.file) === size.get(b.file) && a.sessionId < b.sessionId);
+  const keysOf = async (f) => {
+    const keys = new Set();
+    for await (const rec of readJsonl(f.file)) {
+      const key = mainKey(rec);
+      if (key != null) keys.add(key);
+    }
+    return keys;
+  };
+  const held = new Map();
+  for (const f of files) {
+    held.set(f, await keysOf(f));
+    size.set(f.file, held.get(f).size);
+  }
+  for (const [f, keys] of held) for (const key of keys) if (!owner.has(key) || better(f, owner.get(key))) owner.set(key, f);
+  const windows = [];
+  for (const f of files) {
+    const skip = { has: (key) => owner.get(key) !== f };
+    for (const w of await mainWindows(readJsonl(f.file), prices, skip)) windows.push({ sessionId: f.sessionId, ...w });
+  }
+  return windows;
+}
+
 const day = (ms) => (ms === null ? null : new Date(ms).toISOString().slice(0, 10));
 
 /** A run's agent type. An agent-teams teammate's meta carries its own name as agentType
@@ -261,16 +295,17 @@ function typeOf(file, agent) {
 /** Every subagent run under root, oldest first, the date window covered, and every main-session
  *  window (mainWindows over each main transcript). */
 export async function replay(root, prices) {
-  const runs = [], windows = [], seen = new Set();
+  const runs = [], mains = [];
   for await (const { file, ctx } of walkTranscripts(root)) {
     if (!ctx.agent) {
-      for (const w of await mainWindows(readJsonl(file), prices, seen)) windows.push({ sessionId: ctx.sessionId, ...w });
+      mains.push({ file, sessionId: ctx.sessionId });
       continue;
     }
     const r = await replayRun(readJsonl(file), prices);
     if (!r.requests) continue;
     runs.push({ id: ctx.agent.id, sessionId: ctx.sessionId, name: ctx.agent.name || null, type: typeOf(file, ctx.agent), ...r });
   }
+  const windows = await mainSessions(mains, prices);
   runs.sort((a, b) => (a.first ?? Infinity) - (b.first ?? Infinity));
   const stamps = runs.map((r) => r.first).filter((x) => x !== null);
   return { runs, windows, first: day(stamps.length ? Math.min(...stamps) : null), last: day(stamps.length ? Math.max(...stamps) : null) };
@@ -336,15 +371,15 @@ function mainSection(windows) {
   return [
     '### Main sessions: clear at cap',
     '',
-    `${m.windows} main-session windows (one per main transcript, split where a request's context falls under ${CLEAR_DROP * 100}% of the previous one's: a /compact, or a /clear that kept the file; sidechain records and requests an earlier file already holds are skipped), ${usd(m.spendUsd)} priced main-session spend.`,
+    `${m.windows} main-session windows (one per main transcript, split where a request's context falls under ${CLEAR_DROP * 100}% of the previous one's: a /compact, or a /clear that kept the file; sidechain records skipped; a request several files hold, as a resumed session replays its parent's, counts once, in the file holding the most requests), ${usd(m.spendUsd)} priced main-session spend.`,
     '',
     ...table(['windows', ...BANDS.map((b) => `peak > ${kt(b)}`)], [[m.windows, ...m.over]]),
     '',
-    `Clear at cap C = the window is cleared just before its first request above C. Actual = those requests priced as paid. Clear-at-cap = the same requests re-priced from a fresh window: its context is the window's own first request (what a new window opens with) plus the growth since the last request under C; the restart request writes all of that to the cache (at its own 5m/1h tier), later ones read it back and keep their own writes and output. Saved = actual - clear-at-cap (negative: clearing costs more). A window already above C at its first request has nothing to clear (counted apart).`,
+    `Clear at cap C = the window is cleared just before its first request above C. Actual = the requests from that one on (any that dip back under C included) priced as paid. Clear-at-cap = the same requests re-priced from a fresh window: its context is the window's own first request (what a new window opens with) plus the growth since the last request under C; the first priced one restarts and writes all of that to the cache (split 5m/1h in the mix of its own writes), later ones read it back and keep their own input, writes and output. Saved = actual - clear-at-cap (negative: clearing costs more). A window already above C at its first request has nothing to clear (counted apart).`,
     '',
-    ...table(['cap', 'windows past', 'requests above', 'actual $', 'clear-at-cap $', 'saved $', 'actual / total spend', 'opened above cap'], m.caps.map((c, i) => [kt(c.cap), c.windows, c.requests, usd(c.actual), usd(c.counterfactual), signed(c.diff), `${m.spendUsd ? ((c.actual / m.spendUsd) * 100).toFixed(1) : '0.0'}%`, started[i]])),
+    ...table(['cap', 'windows past', 'requests from crossing', 'actual $', 'clear-at-cap $', 'saved $', 'actual / total spend', 'opened above cap'], m.caps.map((c, i) => [kt(c.cap), c.windows, c.requests, usd(c.actual), usd(c.counterfactual), signed(c.diff), `${m.spendUsd ? ((c.actual / m.spendUsd) * 100).toFixed(1) : '0.0'}%`, started[i]])),
     '',
-    `The replay cannot see: quality (a cleared window loses what the session knew; a long window may reason worse or better), the cost of writing the continuation (a checkpoint commit and resume block, then reading them back), re-reading the files the cleared window already held, whether the real cache stayed warm across idle gaps (the restart is assumed to write at the crossing request's own tier), or work that needed the context it carried. Requests on a model with no price are left out of every $${unpriced ? ` (${unpriced} requests)` : ''}.`,
+    `The replay cannot see: quality (a cleared window loses what the session knew; a long window may reason worse or better), the cost of writing the continuation (a checkpoint commit and resume block, then reading them back), re-reading the files the cleared window already held, whether the real cache stayed warm across idle gaps (the restart is assumed to write in its own 5m/1h mix), or work that needed the context it carried. Requests on a model with no price are left out of every $${unpriced ? ` (${unpriced} requests)` : ''}.`,
     '',
   ];
 }

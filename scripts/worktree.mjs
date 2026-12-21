@@ -63,8 +63,8 @@ function repoArg(p) {
   return resolveRepo(p);
 }
 
-/** The ref a new branch is cut from. `remoteHasRef` (the ls-remote probe found refs/heads/<ref>
- *  on origin): origin/<ref>, once fetched. Otherwise only a local branch or commit: a stale
+/** The ref a new branch is cut from. `remoteHasRef` (the fetch of <ref> from origin succeeded):
+ *  origin/<ref>. Otherwise only a local branch or commit: a stale
  *  origin/<ref> tracking ref left by a branch deleted on the remote is never used. */
 function resolveBase(repo, ref, remoteHasRef) {
   const verify = (cand) => git(repo, ['rev-parse', '--verify', '--quiet', `${cand}^{commit}`]).code === 0;
@@ -88,16 +88,19 @@ function cmdNew() {
   if (existsSync(wtPath)) die(`worktree path already exists: ${wtPath}`);
   mkdirSync(worktreesDir(), { recursive: true });
 
-  // Probe the exact branch name (refs/heads/<base>; a bare name also matches refs ending in it).
-  // rc 0: origin has it, fetch and cut from origin/<base>. rc 2 (remote reachable, no such
-  // branch: a SHA or unpushed branch): resolve locally only, never a stale origin/<base>.
-  // Anything else (unreachable remote, auth) dies rather than cutting from a stale ref.
-  const probe = git(repo, ['ls-remote', '--exit-code', 'origin', `refs/heads/${base}`]);
-  if (probe.code !== 0 && probe.code !== 2) {
-    die(`git ls-remote origin refs/heads/${base} failed in ${repo}: ${probe.err}`);
+  // Fetch first: one network call when origin has the branch (the explicit refspec matches
+  // the exact branch only, as the old probe did). A failed fetch is then probed with ls-remote:
+  // rc 2 (remote reachable, no such branch: a SHA or unpushed branch) resolves locally only,
+  // never a stale origin/<base>. Anything else (unreachable remote, auth) dies rather than
+  // cutting from a stale ref.
+  const fetched = git(repo, ['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+  const remoteHas = fetched.code === 0;
+  if (!remoteHas) {
+    const probe = git(repo, ['ls-remote', '--exit-code', 'origin', `refs/heads/${base}`]);
+    if (probe.code === 0) die(`git fetch origin ${base} failed in ${repo}: ${fetched.err}`);
+    if (probe.code !== 2) die(`git ls-remote origin refs/heads/${base} failed in ${repo}: ${probe.err}`);
   }
-  if (probe.code === 0) gitOrDie(repo, ['fetch', 'origin', base]);
-  const resolved = resolveBase(repo, base, probe.code === 0);
+  const resolved = resolveBase(repo, base, remoteHas);
   gitOrDie(repo, ['worktree', 'add', wtPath, '-b', branch, resolved]);
 
   // A branch cut from anything but the base drags foreign commits into the PR range.

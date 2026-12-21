@@ -35,3 +35,15 @@ Bringing negative value to the chat — bringing others down, spamming.
 [TikTok](https://www.tiktok.com/@carsick_yak)
 [Instagram](https://www.instagram.com/carsickyak/)
 [X](https://x.com/CarsickYak)
+
+## Bio (2026-12-19)
+
+chief vibe officer
+
+## About panel (2026-12-19)
+
+Philosophy and games with friends.
+
+## Rules panel (2026-12-19)
+
+Don't kill the vibe — no bringing others down, no spamming.

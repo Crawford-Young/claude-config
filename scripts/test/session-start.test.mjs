@@ -198,3 +198,22 @@ test('compact never carries the note, and a ticket-worktree window (titled by th
   const { wt } = ticketWorktree();
   assert.doesNotMatch(runHook({ source: 'startup', cwd: wt }), /\/rename/);
 });
+
+// ---- over-cap resident files (#387) ----
+
+test('a capped file over its cap adds one line naming it and its bytes; none over adds nothing', () => {
+  const ws = tempDir('ss-caps-ws-');
+  for (const f of ['CLAUDE.md', 'web/CLAUDE.md', 'games/CLAUDE.md', 'apps/CLAUDE.md', 'cloud/CLAUDE.md', 'roblox/CLAUDE.md']) {
+    mkdirSync(join(ws, 'workspace', dirname(f)), { recursive: true });
+    writeFileSync(join(ws, 'workspace', f), f === 'CLAUDE.md' ? 'x'.repeat(8000) : 'ok\n');
+  }
+  const run = (extra) => execHarness(hook, [], {
+    input: JSON.stringify({ source: 'compact' }),
+    env: { SESSION_START_GH: failingGh, SESSION_START_CAPS_ARGS: JSON.stringify(extra) },
+  }).replace(/\r\n/g, '\n');
+  const out = run(['--workspace', ws]);
+  const lines = out.split('\n').filter((l) => /over (its )?byte cap/i.test(l));
+  assert.equal(lines.length, 1, out);
+  assert.match(lines[0], /workspace\/CLAUDE\.md 8000 B \(cap 7040 B\)/);
+  assert.doesNotMatch(runHook({ source: 'compact' }), /byte cap/i);
+});

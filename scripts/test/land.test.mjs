@@ -264,6 +264,28 @@ test('start refuses when the main checkout is off main', () => {
   );
 });
 
+test('start names the consumers when the landed diff touches a vendored file, and only then (#281)', () => {
+  const map = {
+    nodes: [],
+    edges: [],
+    consumers: [{ repo: 'acme/app', paths: ['scripts/prices.json'], uses: 'copies it', action: 'open a re-vendor issue in acme/app' }],
+  };
+  const { root, cfg, env } = scratchRepo({
+    'harness-map.json': `${JSON.stringify(map)}\n`,
+    'scripts/prices.json': '{}\n',
+    'notes.md': 'v1\n',
+  });
+  writeFileSync(join(cfg, 'scripts', 'prices.json'), '{"x":1}\n');
+  writeFileSync(join(cfg, 'notes.md'), 'v2\n');
+
+  const vendored = execHarness(script, ['start', 'prices', '-m', 'chore: prices', '--', 'scripts/prices.json'], { env });
+  assert.match(vendored, /NOTICE: .*scripts\/prices\.json.*acme\/app.*open a re-vendor issue in acme\/app/);
+
+  const unrelated = execHarness(script, ['start', 'notes', '-m', 'chore: notes', '--', 'notes.md'], { env });
+  assert.doesNotMatch(unrelated, /NOTICE/);
+  assert.ok(existsSync(join(root, '.worktrees', 'claude-config-notes')));
+});
+
 // --- sync: paths origin/main added that this checkout never tracked -----------
 //
 // The two scratch repos above use a bare `git init` with no .gitattributes and
@@ -896,6 +918,23 @@ test('sync from inside a different git repo exits non-zero, names both repos and
     assert.equal(remoteRef(), remoteBefore, 'refused before fetch: cfg origin/main unchanged');
     assert.notEqual(head(cfg), upstreamHead(origin), 'nothing was fast-forwarded: main is still behind origin/main');
   }
+});
+
+test('sync refusal prints claude-config and the cwd repo in one path style, forward slashes (#453)', () => {
+  // A backslash is a legal filename character on POSIX: it stands in for a Windows-style cfg path.
+  const root = tempDir('land-');
+  const origin = join(root, 'origin.git');
+  mkdirSync(origin);
+  sh(root, 'git', ['init', '--bare', origin]);
+  const cfg = join(root, 'win\\claude-config');
+  sh(root, 'git', ['clone', origin, cfg]);
+  const other = otherRepo(root);
+  const env = { CLAUDE_WORKSPACE_ROOT: root, CLAUDE_CONFIG_REPO: cfg };
+
+  const r = spawnHarness(script, ['sync'], { encoding: 'utf8', env, cwd: other });
+  assert.notEqual(r.status, 0, r.stdout);
+  assert.ok(!r.stderr.includes('\\'), `no backslash in the refusal: ${r.stderr}`);
+  assert.ok(r.stderr.includes(cfg.replaceAll('\\', '/')), `claude-config printed with forward slashes: ${r.stderr}`);
 });
 
 test('sync from inside a different git repo refuses the named-path form too (#280)', () => {

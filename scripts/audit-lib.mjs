@@ -59,7 +59,7 @@ import { readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { shellSkillReads } from '../hooks/_hooklib.mjs';
-import { LINES as BUDGET_LINES } from '../hooks/subagent-budget.mjs';
+import { lines as budgetLines } from '../hooks/subagent-budget.mjs';
 import { chargeKey, parseAgentName } from './lib.mjs';
 
 const MTOK = 1e6;
@@ -1020,11 +1020,11 @@ function markdownUnder(root, dir, only) {
   return out;
 }
 
-/** Stale model stamps in the CLAUDE.md chain (workspace/), workspace/docs/, agents/ and skills/ of the
+/** Stale model stamps in the CLAUDE.md chain (workspace/), workspace/docs/, agents/, rules/ and skills/ of the
  *  claude-config checkout at root. -> [{ file, line, model, modelLine, current }] */
 export function checkStamps(root, prices) {
   const gens = currentGenerations(prices);
-  const files = [...markdownUnder(root, 'workspace', 'CLAUDE.md'), ...markdownUnder(root, 'workspace/docs'), ...markdownUnder(root, 'agents'), ...markdownUnder(root, 'skills')];
+  const files = [...markdownUnder(root, 'workspace', 'CLAUDE.md'), ...markdownUnder(root, 'workspace/docs'), ...markdownUnder(root, 'agents'), ...markdownUnder(root, 'rules'), ...markdownUnder(root, 'skills')];
   return files.flatMap((file) => staleStamps(readFileSync(join(root, file), 'utf8'), gens).map((s) => ({ file, ...s })));
 }
 
@@ -1281,7 +1281,7 @@ export function renderMarkdown(r, { top = 15, session = false } = {}) {
   out.push('', '**SKILL.md reads**', table(['skill', 'reads'], byCount(r.skillReads)));
   out.push('', '**Slash commands**', table(['command', 'uses'], byCount(r.slash)));
   if (r.unusedSkills.length) out.push('', `**Installed skills with 0 invocations:** ${r.unusedSkills.join(', ')}`);
-  out.push('', '**Doc reads**', table(['path', 'reads'], byCount(r.docs).slice(0, top)));
+  out.push('', '**Doc reads**', '_Read calls only: transcripts record no event for an @-import include, so a doc loaded that way is not counted._', '', table(['path', 'reads'], byCount(r.docs).slice(0, top)));
   out.push('', '## Hooks');
   out.push('**Blocks**', table(['hook', 'blocks', 'top reasons'],
     Object.entries(r.hooks.blocks).sort((a, b) => b[1].count - a[1].count)
@@ -1304,8 +1304,9 @@ const SPLIT_HEAD = ['wall', 'active', 'model', 'tools', 'user', 'other'];
 const cell = (s) => String(s).replace(/\|/g, '/');
 
 /** Every agent that reached the subagent budget's hard line (hooks/subagent-budget.mjs, #381; >= like the hook), peak descending, with counts.
+ *  The lines are the hook's, CLAUDE_CTX_AGENT_SOFT / CLAUDE_CTX_AGENT_HARD included (#399).
  *  One row per agent id: a run resumed under a second main session has a timeline row per session, both carrying the id's combined figures. */
-export function overLine(agentRuns, { soft, hard } = BUDGET_LINES) {
+export function overLine(agentRuns, { soft, hard } = budgetLines()) {
   const byId = new Map(agentRuns.map((a) => [a.id, a]));
   const uniq = [...byId.values()];
   const runs = uniq.filter((a) => a.peak >= hard).sort((a, b) => b.peak - a.peak || a.id.localeCompare(b.id));

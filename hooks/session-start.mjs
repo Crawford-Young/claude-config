@@ -88,6 +88,15 @@ run('session-start', (payload) => {
     // no index — verify-frontmatter.mjs fails CI on that; never break a session start
   }
 
+  try {
+    const over = JSON.parse(
+      execFileSync(process.execPath, [join(hooksDir, '..', 'scripts', 'verify-frontmatter.mjs'), '--over-cap', ...JSON.parse(process.env.SESSION_START_CAPS_ARGS ?? '[]')], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }),
+    );
+    if (over.length) lines.push(`Over byte cap: ${over.map((o) => `${o.rel} ${o.bytes} B (cap ${o.cap} B)`).join(', ')} — trim it; node scripts/verify-frontmatter.mjs fails until then.`);
+  } catch {
+    // best-effort: the gate, not session start, is the enforcer
+  }
+
   const issues = inProgressIssues();
   if (issues.length) lines.push('In progress:', ...issues);
 

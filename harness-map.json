@@ -1,5 +1,5 @@
 {
- "$comment": "Harness wiring map. Checked by scripts/harness-map.mjs check (CI); rendered by harness-map.mjs render. Add a node when you add a skill, hook, agent or script.",
+ "$comment": "Harness wiring map. Checked by scripts/harness-map.mjs check (CI); rendered by harness-map.mjs render. Add a node when you add a skill, hook, agent or script. consumers: repos that vendor or parity-check a file here (paths: `*` within one directory); CI and land.mjs start name them when such a file changes (#281).",
  "nodes": [
   {
    "id": "doc:claude-md-root",
@@ -336,17 +336,17 @@
    "kind": "hook",
    "label": "bash-guard",
    "file": "hooks/bash-guard.mjs",
-   "summary": "PreToolUse:Bash|PowerShell — nine numbered rules (1-4, 6-8, 12, 13; a gap is a cut rule): rule 1 blocks add -A/commit -a only in shared (non-worktree) checkouts and allows git add -N (#368); rule 3 is one fixed message, run the gate unpiped and redirect it (#368, was a runnable rewrite, #295); rule 6 also blocks git commit in the claude-config main checkout and resolves literal cd/-C paths only (#368); shell-launched fable (rule 7), push/PR approval (rule 8, #75), node -e substitution (rule 12, #258), gh issue edit body rewrites (rule 13, #388). Headed-Playwright consent (old rule 9) and rules 5, 10, 11 are gone: browser-gate alone gates a visible browser.",
+   "summary": "PreToolUse:Bash|PowerShell — nine numbered rules (1-4, 6-8, 12, 13; a gap is a cut rule): rule 1 blocks add -A/commit -a only in shared (non-worktree) checkouts and allows git add -N (#368); rule 3 is one fixed message, run the gate unpiped and redirect it (#368, was a runnable rewrite, #295); rule 6 also blocks git commit in the claude-config main checkout and resolves literal cd/-C paths only (#368); rules 1 and 6 also judge a call past a failed literal cd (no such dir) in the dir the shell stays in (#382); shell-launched fable (rule 7), push/PR approval (rule 8, #75), node -e substitution (rule 12, #258), gh issue edit body rewrites (rule 13, #388). Headed-Playwright consent (old rule 9) and rules 5, 10, 11 are gone: browser-gate alone gates a visible browser.",
    "rules": [
-    "No git add -A / commit -a in a shared (non-worktree) checkout; linked worktrees and git add -N pass; an unresolvable dir counts as shared (#368)",
+    "No git add -A / commit -a in a shared (non-worktree) checkout; linked worktrees and git add -N pass; an unresolvable dir counts as shared (#368); after a failed literal cd, also the dir the shell stays in (#382)",
     "No .env in git",
     "No gate (by command word, incl. cargo/just) piped onward — one fixed message (#368)",
     "No Set-Content/Out-File",
-    "claude-config main never switches branch, restores files or takes a commit; literal cd/-C paths only (#368)",
+    "claude-config main never switches branch, restores files or takes a commit; literal cd/-C paths only (#368), and the dir a failed literal cd leaves (#382)",
     "claude --model fable needs FABLE OK",
-    "git push / gh pr create / gh pr merge need an approving AskUserQuestion answer or typed user prompt in the transcript (never a peer, tool, hook or notification record), single-use per verb — or, when its first gated call is a lone canonical push/PR create/merge command, bound to that branch's whole ship until its merge, every later gated call a lone canonical command for it (#305); a remote branch delete (push --delete, -d, or :branch refspecs only) is exempt like --dry-run; a negator refuses only the act it negates",
+    "git push / gh pr create / gh pr merge need an approving AskUserQuestion answer or typed user prompt in the transcript (never a peer, tool, hook or notification record), single-use per verb — or, when its first gated call is a lone canonical push/PR create/merge command, bound to that branch's whole ship until its merge, every later gated call a lone canonical command for it (#305); a one-shot approval never binds, and an answer whose questions lead with owner/repo: labels binds per owner/repo (a bare repo: lead is no label), a repo no label names blocked (#456); a remote branch delete (push --delete, -d, or :branch refspecs only) is exempt like --dry-run; a negator refuses only the act it negates",
     "Command substitutions (`…`, $(…), <(…)) are parsed as commands; single-quoted text stays literal",
-    "One gated verb per Bash call — a compound with two is blocked unspent",
+    "One gated verb per Bash call unless the command is a canonical chain for one branch (`git push -u <r> <b> && gh pr create …`, #456) — any other compound with two is blocked unspent",
     "A node/bun -e script or deno eval holding a shell substitution is blocked (#258)",
     "A gh issue edit --body/--body-file that drops or rewords a live-body line, or whose body can't be read, needs an approval naming the issue — one rewrite each (#388)",
     "A command nesting blocks, groups or substitutions more than 100 levels deep is blocked unread (#167)"
@@ -411,10 +411,10 @@
    "kind": "hook",
    "label": "subagent-budget",
    "file": "hooks/subagent-budget.mjs",
-   "summary": "PreToolUse (no matcher) — the hand-back budget stop inside subagents (#381): reads the subagent's own context from <session>/subagents/agent-<agent_id>.jsonl; main sessions (no agent_id) are context-gauge's.",
+   "summary": "PreToolUse (no matcher) — the hand-back budget stop inside subagents (#381): reads the subagent's own context from <session>/subagents/agent-<agent_id>.jsonl; main sessions (no agent_id) exit before any lib loads and are context-gauge's.",
    "rules": [
-    "150k soft: one note per agent — finish the step, write the commit-message file, hand back",
-    "200k hard: blocks every tool but Read, Write, Edit, MultiEdit, SubagentHandback, ToolSearch",
+    "150k soft: a note per agent, re-given (max 3) until the transcript records it — finish the step, write any commit-message file, hand back",
+    "200k hard: blocks every tool but Read, Write, Edit, MultiEdit, SubagentHandback, ToolSearch; Read too from hard + 20k",
     "Lines from CLAUDE_CTX_AGENT_SOFT / CLAUDE_CTX_AGENT_HARD; fails open"
    ]
   },
@@ -434,7 +434,7 @@
    "kind": "hook",
    "label": "session-start",
    "file": "hooks/session-start.mjs",
-   "summary": "SessionStart — injects the skill index (skills/INDEX.md; skills are Read, not Skill-tool invoked, #64), lists open in-progress issues (#72) and post-compaction reminders; names an untitled session started in a ticket worktree issue_<repo>-<N> (a role-less charge key) via sessionTitle (#344, #360); on startup/resume/clear adds a one-line /rename note when the session name is absent or auto-generated (#282)."
+   "summary": "SessionStart — injects the skill index (skills/INDEX.md; skills are Read, not Skill-tool invoked, #64), lists open in-progress issues (#72) and post-compaction reminders; names an untitled session started in a ticket worktree issue_<repo>-<N> (a role-less charge key) via sessionTitle (#344, #360); on startup/resume/clear adds a one-line /rename note when the session name is absent or auto-generated (#282); adds one \"Over byte cap\" line from verify-frontmatter --over-cap, failing open (#387)."
   },
   {
    "id": "hook:active-repo",
@@ -566,7 +566,14 @@
    "kind": "script",
    "label": "qa.mjs",
    "file": "scripts/qa.mjs",
-   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384); --changed scopes the test gate to changed files for worker inner loops (#494)."
+   "summary": "Runs repo gates foreground and unpiped, one full run per machine behind a mkdir lock at ~/.claude/qa-lock (#384); --changed scopes the test gate to changed files for worker inner loops (#494). A full run on a clean tree also repeats the test gate as test+365d (node clock a year ahead) and stamps PASS/FAIL for HEAD in <git common dir>/qa-stamps (#386)."
+  },
+  {
+   "id": "script:clock-shift",
+   "kind": "script",
+   "label": "clock-shift.mjs",
+   "file": "scripts/clock-shift.mjs",
+   "summary": "A node --import preload that moves 'now' (Date.now, new Date(), Date()) and fs stat/utimes times +365 days; qa.mjs's test+365d gate runs the suite under it so a hard-coded date fails today (#386)."
   },
   {
    "id": "script:land",
@@ -721,9 +728,10 @@
    "kind": "script",
    "label": "harness-map.mjs",
    "file": "scripts/harness-map.mjs",
-   "summary": "check: this map covers every skill, hook, agent and script, and every file exists. render: builds the diagram page.",
+   "summary": "check: this map covers every skill, hook, agent and script, every file exists, and every consumers path matches a file. consumers [--base <ref>] [file...]: names each repo in the map's consumers that vendors or parity-checks a changed file, and the action (#281). render: builds the diagram page.",
    "rules": [
-    "CI fails when a harness file is added or removed without a map entry"
+    "CI fails when a harness file is added or removed without a map entry",
+    "consumers only warns (CI ::warning, land.mjs start NOTICE); it never files issues in the consumer repo"
    ]
   },
   {
@@ -801,7 +809,15 @@
    "kind": "store",
    "label": "push-gate-approvals.json",
    "file": "~/.claude/push-gate-approvals.json",
-   "summary": "Per push approval (keyed by transcript record uuid): the verbs it has spent (#75), or the repo#branch it is bound to with its calls' tool_use_ids, create and merge (#305). Self-trims to the newest 200 uuids. CLAUDE_PUSH_GATE_STATE overrides the path.",
+   "summary": "Per push approval (keyed by transcript record uuid): the verbs it has spent (#75), or the repo#branch it is bound to with its calls' tool_use_ids, create and merge (#305); a per-repo answer keys `<uuid>#<owner/repo>` (#456). Self-trims to the newest 200 keys. CLAUDE_PUSH_GATE_STATE overrides the path.",
+   "external": true
+  },
+  {
+   "id": "store:qa-stamps",
+   "kind": "store",
+   "label": "qa-stamps/",
+   "file": "<git common dir>/qa-stamps/",
+   "summary": "qa.mjs's verdict per commit, <sha>.json { sha, verdict: PASS|FAIL, at, gates }, shared by every worktree of a clone; bash-guard rule 8 reads it before gh pr create (#386).",
    "external": true
   },
   {
@@ -1339,12 +1355,6 @@
   },
   {
    "from": "hook:subagent-budget",
-   "to": "script:lib",
-   "kind": "reads",
-   "label": "isMain"
-  },
-  {
-   "from": "hook:subagent-budget",
    "to": "store:transcripts",
    "kind": "reads",
    "label": "the subagent's own agent-<agent_id>.jsonl"
@@ -1366,6 +1376,12 @@
    "to": "store:github-issues",
    "kind": "reads",
    "label": "in-progress issues"
+  },
+  {
+   "from": "hook:session-start",
+   "to": "script:verify-frontmatter",
+   "kind": "invokes",
+   "label": "--over-cap"
   },
   {
    "from": "hook:session-start",
@@ -1391,6 +1407,12 @@
    "kind": "reads"
   },
   {
+   "from": "script:land",
+   "to": "script:harness-map",
+   "kind": "reads",
+   "label": "consumerNotices"
+  },
+  {
    "from": "script:worktree",
    "to": "script:lib",
    "kind": "reads",
@@ -1402,6 +1424,18 @@
    "kind": "reads"
   },
   {
+   "from": "script:qa",
+   "to": "script:clock-shift",
+   "kind": "invokes",
+   "label": "test+365d gate preload"
+  },
+  {
+   "from": "script:qa",
+   "to": "store:qa-stamps",
+   "kind": "writes",
+   "label": "verdict for a clean HEAD"
+  },
+  {
    "from": "hook:active-repo",
    "to": "script:lib",
    "kind": "reads",
@@ -1411,7 +1445,7 @@
    "from": "hook:bash-guard",
    "to": "script:lib",
    "kind": "reads",
-   "label": "isMain"
+   "label": "isMain, readQaStamp"
   },
   {
    "from": "hook:browser-gate",
@@ -1561,6 +1595,12 @@
    "to": "store:push-gate-approvals",
    "kind": "writes",
    "label": "rule 8: spends the approval per verb"
+  },
+  {
+   "from": "hook:bash-guard",
+   "to": "store:qa-stamps",
+   "kind": "reads",
+   "label": "rule 8: gh pr create needs a PASS for the PR head"
   },
   {
    "from": "hook:bash-guard",
@@ -1752,6 +1792,17 @@
    "to": "script:cloud-compact",
    "kind": "reads",
    "label": "userSettingsPath"
+  }
+ ],
+ "consumers": [
+  {
+   "repo": "Crawford-Young/strate",
+   "paths": [
+    "scripts/prices.json",
+    "scripts/audit*.mjs"
+   ],
+   "uses": "vendors prices.json byte-for-byte and checks audit.mjs parity on its fixture (its prices-drift and audit-parity CI jobs run only on strate PRs and pushes)",
+   "action": "open a re-vendor issue in Crawford-Young/strate"
   }
  ]
 }

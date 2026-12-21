@@ -45,9 +45,12 @@
 //      ships, read live, and covers that branch's later pushes, one PR create
 //      and one merge, which uses it up (#305). Every later gated call under a
 //      bound approval must be a lone canonical command too. Any other first
-//      call spends one-shot as before: each verb once.
-//      A command holding more than one gated verb is blocked outright (one
-//      gated verb per Bash call), so a compound never spends one approval twice.
+//      call spends one-shot as before: each verb once, and the approval never
+//      binds. An answer whose questions lead with `owner/repo:` labels binds
+//      per repo; a repo no label names blocks (repoScope, #456).
+//      A command holding more than one gated verb is blocked outright unless
+//      it is a canonical chain for one target (#456), so a compound never
+//      spends one approval twice.
 //      A remote branch delete (`push --delete`/`-d`, or every refspec `:branch`)
 //      is exempt like --dry-run; a push that also pushes a ref stays gated.
 //      A spend records its call's tool_use_id; if that call's transcript
@@ -55,6 +58,14 @@
 //      unless gh's error says a merge's branch cleanup failed after it (#317).
 //      A bound approval refunds an errored create or merge, and is released
 //      when every call under it errored.
+//      Beside the approval, before it is read (shipReadyReason, #386): a
+//      `gh pr create` needs a qa.mjs PASS stamp for the commit its PR opens
+//      on, and a `gh pr merge` a PR whose head has check runs, all finished
+//      success/neutral/skipped, none older than 60 minutes, and is not behind
+//      its base; a push chained before the merge must send that head already.
+//      Both read through `gh api` (REST); a call the guard can't read as
+//      canonical, or state it can't read, blocks. A `--help`/`-h` call reads
+//      nothing here.
 //  12. A node/bun inline script (-e/--eval/-p/--print) or a deno eval script
 //      holding a substitution its shell runs before the runtime starts: in
 //      bash an unescaped backtick or `$(` outside single quotes, in PowerShell
@@ -77,7 +88,8 @@
 //      message points at `gh issue comment` for a correction. A `gh api`
 //      write of an issue body (REST `repos/<o>/<r>/issues/<N>` with a body
 //      field or --input, not GET; a graphql updateIssue mutation with a body)
-//      is blocked with no approval path (#419); a GH_HOST counts as
+//      is blocked with no approval path (#419), and so is one whose endpoint
+//      the shell expands into either (#438); a GH_HOST counts as
 //      unreadable unless the target names its host.
 //
 // Scoping (matters as much as the rules): commit-message payloads and heredoc
@@ -137,7 +149,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
-import { isMain } from '../scripts/lib.mjs';
+import { FULL_SHA, isMain, readQaStamp } from '../scripts/lib.mjs';
 import {
   BILLED_MODEL,
   block,
@@ -565,6 +577,7 @@ function gatePiped(cmds) {
  *  reads them as aliases. It is also the shell the command is parsed in (newScope). */
 export function staticCheck(raw, cwd = null, tool = null) {
   if (!raw) return null;
+
   const cmd = scrub(raw);
 
   // 1. git add -A/--all/. and git commit -a/--all, any flag order/combination,
@@ -575,16 +588,17 @@ export function staticCheck(raw, cwd = null, tool = null) {
   //    `git add -N .` (intent to add) stages no content; `-N -A` still sweeps
   //    every tracked change, so only the bare `.` is exempt. An xargs-fed
   //    `git add` takes its paths from a listing on stdin: a sweep too (#327).
+  //    A call past a failed cd is judged in every dir it may run in (#382).
   const calls = gitCalls(cmd, cwd, tool);
   const where = ' in a shared checkout: it carries concurrent sessions\' in-flight files. Stage explicit paths, or run it in a worktree named by a literal cd or git -C path.';
-  for (const { sub, args, repo, xargs } of calls) {
+  for (const { sub, args, repo, alts, xargs } of calls) {
     const intent = args.some((a) => a === '--intent-to-add' || /^-[a-zA-Z]*N[a-zA-Z]*$/.test(a));
     let what = null;
     if (sub === 'add' && xargs && !intent) what = 'xargs git add';
     else if (sub === 'add' && args.some((a) => a === '--all' || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(a))) what = 'git add -A/--all';
     else if (sub === 'add' && !intent && args.some((a) => a === '.' || a === './')) what = 'git add .';
     else if (sub === 'commit' && args.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a))) what = 'git commit -a/--all';
-    if (what && sharedCheckout(repo)) return `${what} is banned${where}`;
+    if (what && [repo, ...alts].some(sharedCheckout)) return `${what} is banned${where}`;
   }
 
   // 2. env files into git — an argument of a git add/commit call, not a mention
@@ -998,14 +1012,69 @@ function moveTo(dir, cmd, args) {
   return /^cd$/i.test(cmd) ? homedir() : /^pushd$/i.test(cmd) ? UNKNOWN_DIR : dir;
 }
 
+/** Can a cd enter `p`: a dir now, or one a mkdir earlier in the line makes
+ *  (`made`), or an ancestor of one (#382). */
+function enterable(p, made) {
+  try {
+    if (statSync(p).isDirectory()) return true;
+  } catch {
+    // not there now: maybe made earlier in the line
+  }
+  return made.some((m) => {
+    const rel = relative(p, m);
+    return !rel.startsWith('..') && !isAbsolute(rel);
+  });
+}
+
+/** `dirs` without `dir` and without repeats. */
+const otherDirs = (dir, dirs) => [...new Set(dirs)].filter((d) => d !== dir);
+
+/** A `||` branch that ends the shell: its last command an exit, alone or in a
+ *  `{ … }` group (a `( … )` exit ends only its subshell; `return` ends only a
+ *  function, and at top level of `bash -c` fails and runs on). */
+const ENDS_SHELL = /(?:^|[;\n{]\s*)exit(?:\s+[\w$-]+)?\s*;?\s*\}?$/;
+const WORKTREE_ADD_VALUE = /^(?:-b|-B|--reason)$/;
+const CLONE_VALUE = /^(?:-o|--origin|-b|--branch|-u|--upload-pack|--reference|--reference-if-able|--separate-git-dir|--depth|--shallow-since|--shallow-exclude|-c|--config|--template|-j|--jobs|--filter|--server-option|--bundle-uri|--ref-format)$/;
+
+/** `args` less options, and the value each `value` option takes. */
+function operands(args, value) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--') return [...out, ...args.slice(i + 1)];
+    if (value.test(args[i])) i++;
+    else if (!args[i].startsWith('-')) out.push(args[i]);
+  }
+  return out;
+}
+
+/** The dirs a call run from `dir` creates, as far as its words are literal
+ *  (#382): mkdir/md's operands, `git worktree add`'s path and `git clone`'s
+ *  explicit dir. `worktree.mjs new` is not read: its path (workspace
+ *  `.worktrees/<repo>-<slug>`) sits in no repo at hook time, where rule 1
+ *  fails closed whether or not the cd is read as failed. */
+function madeBy(cmd, w, dir) {
+  if (/^(?:mkdir|md)$/i.test(cmd)) return w.slice(1).filter((a) => !a.startsWith('-')).map((a) => toDir(dir, a));
+  if (!/^git$/i.test(cmd)) return [];
+  const { sub, args, repo } = gitCall(w, dir);
+  const path =
+    sub === 'worktree' && args[0] === 'add' ? operands(args.slice(1), WORKTREE_ADD_VALUE)[0] : sub === 'clone' ? operands(args, CLONE_VALUE)[1] : undefined;
+  return path === undefined ? [] : [toDir(repo, path)];
+}
+
 /** A copy of `scope` for a substitution, which runs in a subshell: its cd moves the copy only. */
 const scopeCopy = (scope) => ({ ...scope });
 
 /** A walk's starting scope: the dir, and `tool`, the shell that runs the text:
  *  'Bash', 'PowerShell', or null when unknown (where the two disagree on
  *  whether a cd outlives a ( … ) group or a pipeline stage, it leaves the dir
- *  unknown). */
-const newScope = (cwd, tool = null) => ({ dir: cwd || null, tool });
+ *  unknown). `alts` are the other dirs the shell may be in (#382): a cd to a
+ *  literal target that is no dir fails and leaves the shell where it was.
+ *  `stay` holds those dirs until a separator other than `&&` ends the chain
+ *  the failed cd heads (what `&&` joins runs only if the cd worked);
+ *  `stayCond` marks a cd that is an if/elif/while condition. `made` lists
+ *  the dirs a call earlier in the line creates (madeBy), shared with every
+ *  nested scope (`from` passes `alts` and `made` into a shell line). */
+const newScope = (cwd, tool = null, from = {}) => ({ dir: cwd || null, tool, alts: from.alts ?? [], stay: null, stayCond: false, made: from.made ?? [] });
 
 /** The shell a nested command string runs in (see newScope). */
 const shellTool = (cmd) => (POSIX_SHELL.test(cmd) ? 'Bash' : /^(?:pwsh|powershell)$/i.test(cmd) ? 'PowerShell' : null);
@@ -1030,10 +1099,11 @@ function parens(p) {
   return net;
 }
 
-/** Every command a line runs, as { cmd, words, text, dir, tool, pipe, seg }:
+/** Every command a line runs, as { cmd, words, text, dir, alts, tool, pipe, seg }:
  *  `cmd` is the command word's basename, `dir` the payload cwd walked through
  *  the cd/pushd/popd clauses before it, in text order (moveTo; UNKNOWN_DIR
- *  once a target can't be read), `tool` the shell running it (see newScope),
+ *  once a target can't be read), `alts` the other dirs a failed cd may have
+ *  left it in (see newScope, #382), `tool` the shell running it (see newScope),
  *  `pipe` an identity shared by the commands of one pipeline and `seg` the
  *  command's place in it. Location clauses are consumed; a quoted command
  *  handed to a shell is expanded in place (eval/iex share this shell's
@@ -1063,23 +1133,38 @@ function commands(raw, scope) {
 function walkCommands(raw, scope) {
   const out = [];
   const caseDepths = []; // per open case block, the subshell depth inside it
-  // The dir before each open bash subshell (a ( … ) group, or a stage of a
-  // pipeline of several), innermost last: its close restores it.
+  // Where the shell was before each open bash subshell (a ( … ) group, or a
+  // stage of a pipeline of several), innermost last: its close restores it.
   const subshells = [];
+  const where = () => ({ dir: scope.dir, alts: scope.alts, stay: scope.stay, stayCond: scope.stayCond });
   let closing = 0; // subshells the last clause closed
   const closeSubshells = () => {
     let outer;
     for (; closing > 0 && subshells.length; closing--) outer = subshells.pop();
     closing = 0;
     if (outer === undefined) return;
-    if (scope.tool === 'Bash') scope.dir = outer;
-    else if (scope.dir !== outer) scope.dir = UNKNOWN_DIR;
+    if (scope.tool === 'Bash') Object.assign(scope, outer);
+    else if (scope.dir !== outer.dir) scope.dir = UNKNOWN_DIR;
   };
   const pipeSeps = [];
   for (const [pi, p] of pipelines(raw, pipeSeps).entries()) {
+    // A separator other than `&&` after a failed cd's chain runs the next
+    // pipeline whether the cd worked or not: the shell may be in either dir.
+    // A `||` branch that ends the shell (`|| exit 1`, `|| { …; exit; }`) ends
+    // the failed cd's world instead. When the cd is an if/elif/while
+    // condition, its body runs only if the cd worked: both dirs meet again at
+    // the else, elif, fi or done.
+    if (pi > 0 && scope.stay && pipeSeps[pi] !== '&&') {
+      const text = p.trim();
+      if (pipeSeps[pi] === '||' && ENDS_SHELL.test(text)) scope.stay = null;
+      else if (!scope.stayCond || /^(?:else|elif|fi|done)\b/.test(text)) {
+        scope.alts = otherDirs(scope.dir, [...scope.alts, ...scope.stay]);
+        scope.stay = null;
+      }
+    }
     // A backgrounded pipeline (`cd x &`) runs as a job: its cd moves only the job.
     const job = pipeSeps[pi + 1] === '&';
-    const before = scope.dir;
+    const before = where();
     const pipe = {};
     const start = out.length;
     const blocks = [];
@@ -1098,6 +1183,7 @@ function walkCommands(raw, scope) {
       const wrappers = [];
       // The dir the call runs in: an env -C / --chdir moves it, not the scope (#427).
       let callDir = scope.dir;
+      let callAlts = scope.alts;
       let opens = 0; // ( … ) subshells opened at command position
       // A `(` after if/while/until opens a PowerShell condition, not a subshell.
       const countOpens = (lead) => {
@@ -1114,7 +1200,10 @@ function walkCommands(raw, scope) {
         const moved = {};
         const run = !WRAPPER.test(w[0]) && prefixRead(w, scope.tool, moved);
         if (run) {
-          if (moved.chdir !== undefined) callDir = toDir(callDir, moved.chdir);
+          if (moved.chdir !== undefined) {
+            callDir = toDir(callDir, moved.chdir);
+            callAlts = callAlts.map((d) => toDir(d, moved.chdir));
+          }
           wrappers.push(w[0]);
           w.splice(0, w.length, ...run);
           continue;
@@ -1131,7 +1220,7 @@ function walkCommands(raw, scope) {
       // A `|` in a pattern splits no pipeline stage.
       if (segs.length > 1 && !opens && pattern === null) opens = 1; // a bash stage is a subshell of its own
       if (scope.tool === 'PowerShell') opens = 0;
-      for (let i = 0; i < opens; i++) subshells.push(scope.dir);
+      for (let i = 0; i < opens; i++) subshells.push(where());
       if (opensCase) caseDepths.push(subshells.length);
       // A pattern's parens open or close no subshell.
       closing = opens - parens(c) + (pattern === null ? 0 : parens(pattern));
@@ -1177,7 +1266,21 @@ function walkCommands(raw, scope) {
       // PowerShell's select is Select-Object).
       if (/^for$/i.test(cmd) || (cmd === 'select' && w[2] === 'in') || /^done\)*$/.test(cmd)) continue;
       if (LOCATION.test(cmd)) {
-        scope.dir = moveTo(scope.dir, cmd, w.slice(1));
+        // A literal target that is no dir (a typo): the cd fails and the shell
+        // stays where it was, for whatever runs past the `&&` chain it heads (#382).
+        const stays = [];
+        const land = (d) => {
+          const to = moveTo(d, cmd, w.slice(1));
+          if (typeof to === 'string' && !enterable(to, scope.made)) stays.push(d);
+          return to;
+        };
+        const dir = land(scope.dir);
+        scope.alts = otherDirs(dir, scope.alts.map(land));
+        scope.dir = dir;
+        if (stays.length) {
+          scope.stay = [...(scope.stay ?? []), ...stays];
+          scope.stayCond = /^(?:if|elif|while)$/i.test(wrappers[wrappers.length - 1] ?? '');
+        }
         continue;
       }
       // eval/iex run in this shell: they share its location.
@@ -1186,17 +1289,18 @@ function walkCommands(raw, scope) {
         continue;
       }
       if (shellTool(cmd)) {
-        if (shellRun) out.push(...inStage(commands(shellRun.join(' '), newScope(callDir, shellTool(cmd))), stage));
+        if (shellRun) out.push(...inStage(commands(shellRun.join(' '), newScope(callDir, shellTool(cmd), { alts: callAlts, made: scope.made })), stage));
         continue;
       }
-      out.push({ cmd, words: w, text: c, dir: callDir, tool: scope.tool, pipe, seg });
+      for (const made of madeBy(cmd, w, callDir)) if (typeof made === 'string') scope.made.push(made);
+      out.push({ cmd, words: w, text: c, dir: callDir, alts: otherDirs(callDir, callAlts), tool: scope.tool, pipe, seg });
     }
     // Every call this pipeline ran, nested ones too: an outer walk overwrites
     // this, so `top` ends as the outermost pipeline the call runs in.
     for (const o of out.slice(start)) o.top = pipe;
     if (job) {
       closeSubshells();
-      scope.dir = before;
+      Object.assign(scope, before);
     }
   }
   closeSubshells();
@@ -1239,34 +1343,39 @@ function isGate({ cmd, words: w }) {
 
 /** Every git call in a command, each with its subcommand, args, and the repo it
  *  runs in: the command's dir, then any `-C` on the call (an absolute one
- *  resolves an unknown dir; a relative one keeps it unknown). A null repo means
+ *  resolves an unknown dir; a relative one keeps it unknown), plus `alts`, the
+ *  repos it runs in if a cd before it failed (#382). A null repo means
  *  no info and UNKNOWN_DIR a cd the guard couldn't read: rule 1 counts both
  *  as shared, rule 6 fails open. `tool` is the shell (newScope). */
 export function gitCalls(raw, cwd, tool = null) {
   const out = [];
-  for (const { cmd, words: w, dir } of commands(raw, newScope(cwd, tool))) {
-    if (/^git$/i.test(cmd)) out.push(gitCall(w, dir));
+  for (const { cmd, words: w, dir, alts } of commands(raw, newScope(cwd, tool))) {
+    if (/^git$/i.test(cmd)) out.push(gitCall(w, dir, alts));
     else if (/^xargs$/i.test(cmd)) {
       // #327: through xargs, only the two git calls rules 1, 2 and 6 judge are read
       // (marked xargs: their paths come from stdin); every other payload stays
       // unread, as #291 left the runner readers.
       const run = xargsRun(w);
-      const g = run && /^git$/i.test(commandName(run[0])) ? gitCall(run, dir) : null;
+      const g = run && /^git$/i.test(commandName(run[0])) ? gitCall(run, dir, alts) : null;
       if (g && XARGS_GIT.has(g.sub)) out.push({ ...g, xargs: true });
     }
   }
   return out;
 }
 
-/** A git call's subcommand, args and repo, from its words (`git` first). */
-function gitCall(w, dir) {
+/** A git call's subcommand, args and repo, from its words (`git` first), and
+ *  `alts`, the other repos it may run in after a failed cd (#382). */
+function gitCall(w, dir, alts = []) {
   let repo = dir;
   let i = 1;
   for (; i < w.length && w[i].startsWith('-'); i++) {
-    if (w[i] === '-C' && w[i + 1] !== undefined) repo = toDir(repo, w[++i]);
-    else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
+    if (w[i] === '-C' && w[i + 1] !== undefined) {
+      const to = w[++i];
+      repo = toDir(repo, to);
+      alts = alts.map((d) => toDir(d, to));
+    } else if (GIT_OPT_WITH_ARG.test(w[i])) i++;
   }
-  return { sub: w[i] || null, args: w.slice(i + 1), repo };
+  return { sub: w[i] || null, args: w.slice(i + 1), repo, alts: otherDirs(repo, alts) };
 }
 
 const XARGS_GIT = new Set(['add', 'checkout-index']);
@@ -1376,7 +1485,7 @@ const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9_][\w./-]*(?<![./])$/;
 const PR_URL = /^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 const GH_REPO_ARG = /^(?:[\w.-]+\/)?[\w.-]+\/[\w.-]+$/;
 const CREATE_VALUE = new Set(['-t', '--title', '-b', '--body', '-F', '--body-file', '-B', '--base', '-H', '--head', '-R', '--repo', '-l', '--label', '-a', '--assignee', '-r', '--reviewer', '-m', '--milestone', '-p', '--project', '-T', '--template']);
-const CREATE_BOOL = new Set(['-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '--no-maintainer-edit']);
+const CREATE_BOOL = new Set(['-d', '--draft', '-f', '--fill', '--fill-first', '--fill-verbose', '--no-maintainer-edit', '-w', '--web']);
 const MERGE_VALUE = new Set(['-R', '--repo', '-t', '--subject', '-b', '--body', '-F', '--body-file', '--match-head-commit', '-A', '--author-email']);
 const MERGE_BOOL = new Set(['-r', '--rebase', '-s', '--squash', '-m', '--merge', '-d', '--delete-branch', '--delete-branch=true', '--delete-branch=false', '--auto', '--disable-auto', '--admin']);
 // The long name a short gh flag the guard reads stands for.
@@ -1408,14 +1517,16 @@ function heredocSub(text, i) {
   }
 }
 
-/** The command as tokens — `{ word, tilde }`, `{ op }` (`&&`, `;`, `|`) or
- *  `{ redirect }` — or `{ why }` at the first thing outside the grammar.
+/** The command as tokens — `{ word, tilde }`, `{ op, at, end }` (`&&`, `;`,
+ *  `|`, at its index in the trimmed text) or `{ redirect }` — or `{ why,
+ *  tokens }` at the first thing outside the grammar, with the tokens before it.
  *  `tilde` marks a word led by an unquoted `~` (home). `ps`: PowerShell's
  *  quoting rules. */
 function shipTokens(raw, ps) {
   const text = raw.replace(/\s+$/, '');
-  if (ps && /[\u2018-\u201f]/.test(text)) return { why: 'it holds a Unicode quote, which PowerShell reads as a quote' };
   const tokens = [];
+  const fail = (why) => ({ why, tokens });
+  if (ps && /[\u2018-\u201f]/.test(text)) return fail('it holds a Unicode quote, which PowerShell reads as a quote');
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -1425,7 +1536,7 @@ function shipTokens(raw, ps) {
     }
     if (text.startsWith('&&', i) || c === ';' || (c === '|' && text[i + 1] !== '|')) {
       const op = c === '&' ? '&&' : c;
-      tokens.push({ op });
+      tokens.push({ op, at: i, end: i + op.length });
       i += op.length;
       continue;
     }
@@ -1435,7 +1546,7 @@ function shipTokens(raw, ps) {
       i += redirect[0].length;
       continue;
     }
-    if (SHIP_STOP.test(c)) return { why: `it holds ${c === '\n' || c === '\r' ? 'a newline' : `"${c}"`} outside quotes` };
+    if (SHIP_STOP.test(c)) return fail(`it holds ${c === '\n' || c === '\r' ? 'a newline' : `"${c}"`} outside quotes`);
     const start = i;
     let word = '';
     while (i < text.length && !SHIP_STOP.test(text[i])) {
@@ -1445,7 +1556,7 @@ function shipTokens(raw, ps) {
         let j = i + 1;
         for (;;) {
           const k = text.indexOf("'", j);
-          if (k < 0) return { why: 'it has an unclosed quote' };
+          if (k < 0) return fail('it has an unclosed quote');
           word += text.slice(j, k);
           if (ps && text[k + 1] === "'") {
             word += "'";
@@ -1458,7 +1569,7 @@ function shipTokens(raw, ps) {
       } else if (ch === '"') {
         const sub = !ps && heredocSub(text, i);
         if (sub) {
-          if (sub.why) return sub;
+          if (sub.why) return fail(sub.why);
           i = sub.end;
           word += OPAQUE;
           continue;
@@ -1468,8 +1579,8 @@ function shipTokens(raw, ps) {
         let j = i + 1;
         for (;;) {
           const q = text[j];
-          if (q === undefined) return { why: 'it has an unclosed quote' };
-          if (q === '$' || q === '`') return { why: `it holds ${q} inside double quotes` };
+          if (q === undefined) return fail('it has an unclosed quote');
+          if (q === '$' || q === '`') return fail(`it holds ${q} inside double quotes`);
           if (q === '"' && !(ps && text[j + 1] === '"')) break;
           if (q === '"' || (!ps && q === '\\' && /["\\\n]/.test(text[j + 1] ?? ''))) {
             if (text[j + 1] !== '\n') word += text[j + 1];
@@ -1481,19 +1592,19 @@ function shipTokens(raw, ps) {
         }
         i = j + 1;
       } else if (SHIP_CHAR.test(ch) || (ps && ch === '\\') || (ch === '~' && i === start && /^(?:[/ \t;&|]|$)/.test(text[i + 1] ?? ''))) {
-        if (ps && ch === '@' && i === start) return { why: 'it holds a PowerShell splat (@)' };
+        if (ps && ch === '@' && i === start) return fail('it holds a PowerShell splat (@)');
         word += ch;
         i++;
       } else {
-        return { why: `it holds "${ch}" outside quotes` };
+        return fail(`it holds "${ch}" outside quotes`);
       }
     }
-    if (ps && word === '--%') return { why: "it holds PowerShell's --% stop-parsing token" };
+    if (ps && word === '--%') return fail("it holds PowerShell's --% stop-parsing token");
     // PowerShell 5.1 drops an empty argument to a native command and re-splits
     // one holding a quote, or a backslash with a space: git or gh would read
     // other args than these.
     if (ps && (word === '' || word.includes('"') || (/\s/.test(word) && word.includes('\\')))) {
-      return { why: 'it holds an empty or quote-bearing argument, which PowerShell 5.1 passes to git or gh re-split' };
+      return fail('it holds an empty or quote-bearing argument, which PowerShell 5.1 passes to git or gh re-split');
     }
     tokens.push({ word, tilde: text[start] === '~' });
   }
@@ -1590,13 +1701,15 @@ function pushConfigRisk(cfg, remoteName, url, branch) {
   return null;
 }
 
-/** A default PR head lookup: `gh pr view <ref> --json headRefName`, run from
- *  the call's dir. Null on any failure — the caller fails closed. */
-function ghPrHead(ref, repoFlag, dir) {
-  const args = ['pr', 'view', ref, '--json', 'headRefName', '--jq', '.headRefName', ...(repoFlag ? ['-R', repoFlag] : [])];
-  const r = spawnSync('gh', args, { cwd: dir ?? undefined, encoding: 'utf8', timeout: 10000, windowsHide: true });
-  const head = r.status === 0 ? (r.stdout || '').trim() : '';
-  return head || null;
+/** A default PR head lookup: `gh api repos/<owner>/<repo>/pulls/<n>`'s
+ *  head.ref, in the repo the call acts on (REST, so a cloud session, which
+ *  refuses `gh pr`, reads it too, #386). Null on any failure — the caller
+ *  fails closed. */
+function ghPrHead(ref, slug, read = ghApiRead) {
+  const n = /(\d+)$/.exec(String(ref))?.[1];
+  const [host, owner, repo] = String(slug).split('/');
+  const head = n && repo ? read(host, `repos/${owner}/${repo}/pulls/${n}`)?.head?.ref : null;
+  return typeof head === 'string' && head ? head : null;
 }
 
 /** `git [-C <path>] push [flags] <remote> <branch>`'s target from `base`. */
@@ -1629,7 +1742,7 @@ function pushShip(words, base, ps) {
   const configured = last(cfg, `remote.${remote}.pushurl`) || last(cfg, `remote.${remote}.url`) || urls[0];
   const risk = pushConfigRisk(cfg, remote, configured, branch) || pushConfigRisk(cfg, remote, urls[0], branch);
   if (risk) return { why: risk };
-  return { verb: 'git push', target: `${repoSlug(urls[0])}#${branch}`, use: {} };
+  return { verb: 'git push', target: `${repoSlug(urls[0])}#${branch}`, use: {}, dir: repo, branch };
 }
 
 /** gh pr args read against its value and boolean flags: `{ flags, pos }`
@@ -1680,7 +1793,7 @@ function createShip(args, dir) {
   if (owner !== undefined && owner.toLowerCase() !== repo.owner) return { why: `its head ${head} is in another owner's fork` };
   const branch = head === undefined ? liveBranch(dir) : named;
   if (!branch || !BRANCH.test(branch)) return { why: head === undefined ? 'no branch is checked out in its dir' : `--head ${head} is not a branch name the guard can read` };
-  return { verb: 'gh pr create', target: `${repo.slug}#${branch}`, use: { create: true } };
+  return { verb: 'gh pr create', target: `${repo.slug}#${branch}`, use: { create: true }, dir, branch, slug: repo.slug };
 }
 
 /** `gh pr merge [<N>|#N|<branch>|<PR URL>] [flags]`'s target from `dir`. */
@@ -1697,12 +1810,13 @@ function mergeShip(args, dir, prHead) {
   if (repo.why) return repo;
   let branch;
   if (arg === undefined) branch = p.flags.has('--repo') ? null : liveBranch(dir);
-  else if (/^#?\d+$/.test(arg) || isUrl) branch = prHead(arg.replace(/^#/, ''), p.flags.get('--repo')?.[0] ?? null, dir);
+  else if (/^#?\d+$/.test(arg) || isUrl) branch = prHead(arg.replace(/^#/, ''), p.flags.get('--repo')?.[0] ?? null, dir, repo.slug);
   else branch = arg;
   if (!branch || !BRANCH.test(branch)) {
     return { why: arg === undefined ? 'it names no PR (with -R, or outside a checkout on a branch)' : /^#?\d+$/.test(arg) || isUrl ? `gh could not look up PR ${arg}'s head branch` : `"${arg}" is not a PR the guard can read` };
   }
-  return { verb: 'gh pr merge', target: `${repo.slug}#${branch}`, use: auto ? { auto: true } : off ? {} : { merge: true } };
+  const pr = arg !== undefined && (/^#?\d+$/.test(arg) || isUrl) ? /(\d+)$/.exec(arg)[1] : null;
+  return { verb: 'gh pr merge', target: `${repo.slug}#${branch}`, use: auto ? { auto: true } : off ? {} : { merge: true }, dir, branch, slug: repo.slug, pr };
 }
 
 /** 8. A canonical ship command's `{ verb, target: 'host/owner/repo#branch', use }`
@@ -1711,8 +1825,19 @@ function mergeShip(args, dir, prHead) {
  *  `[cd <abs path> SEP] CALL [2>&1 | >/dev/null | 2>/dev/null]* [| tail|head -N]`,
  *  SEP `&&` in bash, `;` or `&&` in PowerShell, CALL a push, PR create or
  *  merge in the shapes hooks/README.md rule 8 lists.
- *  `deps.prHead(ref, repoFlag, dir)` looks up a PR's head branch (gh by default). */
+ *  `deps.prHead(ref, repoFlag, dir, slug)` looks up a PR's head branch (`gh api`
+ *  by default, through `deps.ghApi(host, path)` when given). */
 export function canonicalShip(raw, cwd, tool = null, deps = {}) {
+  const read = shipCalls(raw, cwd, tool, deps);
+  if (read.why) return read;
+  const ships = read.calls.map(({ verb, target, use }) => ({ verb, target, use }));
+  return ships.length === 1 ? ships[0] : shipChain(ships);
+}
+
+/** A canonical ship command's calls, each `{ verb, target, use, dir, branch }`
+ *  (a PR create or merge adds its `slug`, a merge its `pr` number when it names
+ *  one), or `{ why }` — canonicalShip's reading, call by call. */
+export function shipCalls(raw, cwd, tool = null, deps = {}) {
   const ps = tool === 'PowerShell';
   const lexed = shipTokens(String(raw ?? ''), ps);
   if (lexed.why) return lexed;
@@ -1730,17 +1855,33 @@ export function canonicalShip(raw, cwd, tool = null, deps = {}) {
     if (!base) return { why: `cd ${t[1].word} is not an absolute path to a dir that exists` };
     k = 3;
   }
-  const words = [];
-  while (t[k]?.word !== undefined) words.push(t[k++]);
-  while (t[k]?.redirect) k++;
-  if (t[k]?.op === '|') {
-    const [cmd, a, b] = [t[k + 1]?.word, t[k + 2]?.word, t[k + 3]?.word];
-    if (!/^(?:tail|head)$/.test(cmd ?? '')) return { why: 'its pipe goes to something other than tail or head' };
-    if (/^-\d+$/.test(a ?? '')) k += 3;
-    else if (a === '-n' && /^\d+$/.test(b ?? '')) k += 4;
-    else return { why: 'its tail/head takes something other than -N or -n N' };
+  // A chain of calls (#456): each one read live before any runs. A push or PR
+  // create changes no checkout, remote or config a later call reads; a merge
+  // can (`--delete-branch` checks out the default branch), so it comes last.
+  const ships = [];
+  for (;;) {
+    const words = [];
+    while (t[k]?.word !== undefined) words.push(t[k++]);
+    while (t[k]?.redirect) k++;
+    if (t[k]?.op === '|') {
+      const [cmd, a, b] = [t[k + 1]?.word, t[k + 2]?.word, t[k + 3]?.word];
+      if (!/^(?:tail|head)$/.test(cmd ?? '')) return { why: 'its pipe goes to something other than tail or head' };
+      if (/^-\d+$/.test(a ?? '')) k += 3;
+      else if (a === '-n' && /^\d+$/.test(b ?? '')) k += 4;
+      else return { why: 'its tail/head takes something other than -N or -n N' };
+    }
+    const ship = shipCall(words, base, ps, deps);
+    if (ship.why) return ship;
+    ships.push(ship);
+    if (k >= t.length) break;
+    if (!(t[k].op === '&&' || (ps && t[k].op === ';'))) return { why: `it carries another step (${t[k].op ? `\`${t[k].op}\`` : 'a redirect or word out of place'})` };
+    if (++k >= t.length) return { why: `it has no call after its last \`${t[k - 1].op}\`` };
   }
-  if (k < t.length) return { why: `it carries another step (${t[k].op ? `\`${t[k].op}\`` : 'a redirect or word out of place'})` };
+  return { calls: ships };
+}
+
+/** One call of a canonical ship command, from its words and dir. */
+function shipCall(words, base, ps, deps) {
   const w = words.map((x) => x.word);
   const env = Object.keys(process.env);
   const gitEnv = env.find((e) => /^GIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|CONFIG.*)$/i.test(e));
@@ -1749,9 +1890,23 @@ export function canonicalShip(raw, cwd, tool = null, deps = {}) {
   if (w[0] === 'gh' && w[1] === 'pr' && (w[2] === 'create' || w[2] === 'merge')) {
     const ghEnv = env.find((e) => /^GH_(?:REPO|HOST)$/i.test(e));
     if (ghEnv) return { why: `the hook's env sets ${ghEnv}` };
-    return w[2] === 'create' ? createShip(w.slice(3), base) : mergeShip(w.slice(3), base, deps.prHead ?? ghPrHead);
+    return w[2] === 'create' ? createShip(w.slice(3), base) : mergeShip(w.slice(3), base, deps.prHead ?? ((ref, _flag, _dir, slug) => ghPrHead(ref, slug, deps.ghApi)));
   }
   return { why: 'its call is not `git push`, `gh pr create` or `gh pr merge`' };
+}
+
+/** A chain's `{ verb, verbs, target, use, last }` (`use` its calls' uses merged,
+ *  `last` its last call's), or `{ why }`: every call ships one target, a create
+ *  and a merge at most once, a merge last. */
+function shipChain(ships) {
+  const verbs = ships.map((s) => s.verb);
+  const targets = [...new Set(ships.map((s) => s.target))];
+  if (targets.length > 1) return { why: `its calls ship more than one target (${targets.join(', ')})` };
+  for (const v of ['gh pr create', 'gh pr merge']) {
+    if (verbs.filter((x) => x === v).length > 1) return { why: `it holds more than one ${v}` };
+  }
+  if (verbs.indexOf('gh pr merge') >= 0 && verbs.indexOf('gh pr merge') !== verbs.length - 1) return { why: 'a merge must be its last call' };
+  return { verb: verbs.join(' && '), verbs, target: targets[0], use: Object.assign({}, ...ships.map((s) => s.use)), last: ships.at(-1).use };
 }
 
 const APPROVE_RE = /\b(commit|push|pr|pull request|merge|ship|land)\b/i;
@@ -1851,8 +2006,9 @@ function assistantBefore(lines, end) {
   return false;
 }
 
-/** The approving user record's `{ uuid, cwd, approves }` (its `cwd` field,
- *  and the approving predicate's value), or null. Candidates are the latest
+/** The approving user record's `{ uuid, cwd, approves, answers }` (its `cwd`
+ *  field, the approving predicate's value, and an answer record's answers —
+ *  null for a typed prompt), or null. Candidates are the latest
  *  AskUserQuestion answer and the latest typed prompt, newest first: the first
  *  that approves wins. An answer that doesn't approve blocks, as before #180; a
  *  typed prompt that refuses or can't be read blocks; a neutral typed prompt
@@ -1878,7 +2034,7 @@ export function latestApproval(transcriptPath, { answers: answersApprove = isApp
     const answers = o?.toolUseResult?.answers;
     if (!answerSeen && o?.type === 'user' && answers && typeof answers === 'object' && !Array.isArray(answers)) {
       answerSeen = true;
-      found.push({ uuid: o.uuid, cwd: o.cwd, approves: answersApprove(answers), blocks: true });
+      found.push({ uuid: o.uuid, cwd: o.cwd, approves: answersApprove(answers), blocks: true, answers });
     } else if (!promptSeen && isUserPrompt(o)) {
       promptSeen = true;
       const text = typedPromptText(o);
@@ -1895,7 +2051,7 @@ export function latestApproval(transcriptPath, { answers: answersApprove = isApp
     }
   }
   for (const r of found) {
-    if (r.approves) return typeof r.uuid === 'string' ? { uuid: r.uuid, cwd: typeof r.cwd === 'string' ? r.cwd : null, approves: r.approves } : null;
+    if (r.approves) return typeof r.uuid === 'string' ? { uuid: r.uuid, cwd: typeof r.cwd === 'string' ? r.cwd : null, approves: r.approves, answers: r.answers ?? null } : null;
     if (r.blocks) return null;
   }
   return null;
@@ -1988,8 +2144,10 @@ const isBound = (e) => e !== null && typeof e === 'object' && !Array.isArray(e) 
  *  `{ other }` naming the bound target, `{ merged }` once a merge under it
  *  used the approval up, or `{ again }` for a second create or merge. A
  *  create or merge whose call errored is refunded first (#147). A call
- *  without a tool_use_id makes its binding permanent. */
-function bind(state, uuid, entry, { target, use }, file, toolUseId, transcriptPath) {
+ *  without a tool_use_id makes its binding permanent, and so does a chain
+ *  (#456): when it errors, its earlier calls may have shipped, so only its
+ *  last call's create or merge is refundable. */
+function bind(state, uuid, entry, { target, use, verbs, last = use }, file, toolUseId, transcriptPath) {
   const spent = entry ? ['merge', 'auto', 'create'].filter((k) => typeof entry[k] === 'string') : [];
   if (spent.length) {
     const errored = erroredCalls(transcriptPath, spent.map((k) => entry[k]));
@@ -2000,10 +2158,11 @@ function bind(state, uuid, entry, { target, use }, file, toolUseId, transcriptPa
   if (use.create && entry?.create) return { again: 'gh pr create', target };
   if ((use.merge || use.auto) && entry?.auto) return { again: 'gh pr merge', target };
   const next = entry ?? { target, calls: [] };
-  next.calls = toolUseId && Array.isArray(next.calls) && next.calls.length < MAX_BOUND_CALLS ? [...next.calls, toolUseId] : null;
+  const chain = (verbs?.length ?? 1) > 1;
+  next.calls = toolUseId && !chain && Array.isArray(next.calls) && next.calls.length < MAX_BOUND_CALLS ? [...next.calls, toolUseId] : null;
   // A merge uses the approval up; an auto-merge uses up only the merge verb,
   // so CI-fix pushes still follow it; a create runs once.
-  for (const k of ['create', 'auto', 'merge']) if (use[k]) next[k] = toolUseId || true;
+  for (const k of ['create', 'auto', 'merge']) if (use[k]) next[k] = (last[k] && toolUseId) || true;
   delete state[uuid]; // re-inserted last: the newest binding survives the trim
   state[uuid] = next;
   trimState(state);
@@ -2011,45 +2170,81 @@ function bind(state, uuid, entry, { target, use }, file, toolUseId, transcriptPa
   return null;
 }
 
-/** 8. Approval `uuid`'s verdict on this gated call: binds it when this is its
- *  first gated call and `readShip()` (canonicalShip, read only when needed)
- *  finds a lone canonical command, checks a bound approval's later calls,
- *  and spends one-shot (main's per-verb `spend`) otherwise. A binding whose
- *  every call errored is released first, so this call counts as a first. */
-function shipGate(uuid, verb, readShip, file, toolUseId, transcriptPath) {
+/** 8. Approval `key`'s verdict on this gated call (`verbs`: one, or a canonical
+ *  chain's): binds it when this is its first gated call and `readShip()`
+ *  (canonicalShip, read only when needed) finds a canonical command, checks a
+ *  bound approval's later calls, and spends one-shot (main's per-verb `spend`)
+ *  otherwise. A binding whose every call errored is released first, so this
+ *  call counts as a first. */
+function shipGate(key, verbs, readShip, file, toolUseId, transcriptPath) {
   const state = readState(file);
-  let entry = state[uuid];
+  let entry = state[key];
   if (isBound(entry)) {
     const calls = Array.isArray(entry.calls) ? entry.calls : [];
     if (calls.length && erroredCalls(transcriptPath, calls).size === calls.length) {
-      delete state[uuid];
+      delete state[key];
       writeState(file, state);
       entry = undefined;
     }
   }
   if (entry === undefined || isBound(entry)) {
     const ship = readShip();
-    if (!ship.why) return bind(state, uuid, entry ?? null, ship, file, toolUseId, transcriptPath);
+    if (!ship.why) return bind(state, key, entry ?? null, ship, file, toolUseId, transcriptPath);
     if (entry) return { lone: entry.target, why: ship.why };
   }
-  return spend(uuid, verb, file, toolUseId, transcriptPath) ? { spent: true } : null;
+  // A chain is canonical, so a one-shot approval it can't bind has nothing to spend.
+  if (verbs.length > 1) return { spent: verbs.join(' && ') };
+  return spend(key, verbs[0], file, toolUseId, transcriptPath) ? { spent: verbs[0] } : null;
+}
+
+// A question led by an `<owner>/<repo>:` label ("Crawford-Young/claude-config:
+// push, PR and merge?"), any case. A bare `<repo>:` or `Approval:` is no label:
+// it names nothing the hook can check without trusting the filesystem.
+const REPO_LABEL = /^\s*([a-z0-9][a-z0-9-]*)\/([a-z0-9._-]+)\s*:/i;
+
+/** 8. An answer's scope for a call (#456): null when no question leads with an
+ *  `<owner>/<repo>:` label, and one binding covers the whole answer, as
+ *  before; else `{ slug, repo, answers }`: the call's repo (`slugOf()`, null
+ *  when unread), its `owner/repo`, and the answers to the questions whose
+ *  label names exactly that. */
+function repoScope(answers, slugOf) {
+  const labelled = Object.keys(answers ?? {}).map((q) => [q, REPO_LABEL.exec(q)]).filter(([, m]) => m);
+  if (!labelled.length) return null;
+  const slug = slugOf();
+  // Exactly host/owner/repo: a `..` or extra segment could reach another repo.
+  const parts = slug?.toLowerCase().split('/');
+  const repo = parts?.length === 3 && !parts.some((p) => !p || p === '.' || p === '..') ? parts.slice(1).join('/') : null;
+  const mine = labelled.filter(([, m]) => repo && `${m[1]}/${m[2]}`.toLowerCase() === repo);
+  return { slug, repo, answers: Object.fromEntries(mine.map(([q]) => [q, answers[q]])) };
 }
 
 const askRemedy = (verb) =>
-  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps) as an approval's first gated call binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge.`;
+  `Ask the user with AskUserQuestion — give it an option that approves this ${verb} (answer wording like "push"/"PR"/"merge", without "hold"/"wait"/"no") — then retry. A prompt the user typed themselves approves the same way ("lgtm push and pr"); a message from an agent, another session, a hook or a tool never does. One approval covers each gated verb once — but a lone canonical command (\`git push <remote> <branch>\`, \`gh pr create …\`, \`gh pr merge …\`, no other steps, or an && chain of them for one branch) binds it to that branch for the whole ship (pushes, PR create, CI-fix pushes, merge) until the merge. Multi-repo: one question per repo, led by "<owner>/<repo>:".`;
 
 /** 8. git push / gh pr create / gh pr merge need an approving answer in the
- *  transcript: bound to one branch's ship when its first gated call is a lone
- *  canonical command, else spent once per verb. `transcriptPath` is read
- *  lazily — a non-gated command never touches disk here. `deps.prHead`
+ *  transcript: bound to one branch's ship when its first gated call is a
+ *  canonical command (a lone call, or a chain for one branch), else spent once
+ *  per verb. In an answer with repo-labelled questions, a call takes the
+ *  answers whose label names its repo, under its own binding (repoScope,
+ *  #456). `transcriptPath` is read lazily — a non-gated command never touches disk here. `deps.prHead`
  *  replaces gh's PR head lookup (tests). */
 export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateStateFile(), toolUseId = undefined, tool = null, deps = {}) {
   const verbs = gatedVerbs(raw, cwd, tool);
   if (!verbs.length) return null;
-  if (verbs.length > 1) {
-    return `This command holds ${verbs.length} gated verbs (${verbs.join(', ')}) — run each gated verb in its own Bash call, so each one is checked against the user's approval on its own. Nothing was spent.`;
+  // Both readings must agree on the verbs, or the call is not canonical.
+  let ship;
+  const readShip = () => {
+    if (ship) return ship;
+    const s = canonicalShip(raw, cwd, tool, deps);
+    const read = s.verbs ?? [s.verb];
+    const same = read.length === verbs.length && [...read].sort().every((v, i) => v === [...verbs].sort()[i]);
+    ship = s.why || same ? s : { why: `the guard reads it as ${verbs.join(', ')}, not ${read.join(', ')}` };
+    return ship;
+  };
+  if (verbs.length > 1 && readShip().why) {
+    return `This command holds ${verbs.length} gated verbs (${verbs.join(', ')}) and is not a canonical chain for one branch (${readShip().why}) — run each gated verb in its own Bash call, or chain lone calls for one branch with && (\`git push -u <remote> <branch> && gh pr create …\`), so each is checked against the user's approval. Nothing was spent.`;
   }
-  const [verb] = verbs;
+  const verb = verbs.join(' && ');
 
   if (!transcriptPath || !existsSync(transcriptPath)) {
     return `${verb} needs explicit user approval (CLAUDE.md: "Push, PR create, PR merge need explicit user approval (hook-gated); commits need none."), but there is no transcript to read it from. ${askRemedy(verb)}`;
@@ -2066,20 +2261,290 @@ export function pushGateReason(raw, cwd, transcriptPath, stateFile = pushGateSta
     return `${verb} needs explicit user approval; neither the user's latest typed prompt nor their latest AskUserQuestion answer approves it (a newer reply that doesn't approve overrides an older one that did). ${askRemedy(verb)}`;
   }
 
-  // Both readings must agree on the verb, or the call is not canonical.
-  const readShip = () => {
-    const ship = canonicalShip(raw, cwd, tool, deps);
-    return ship.why || ship.verb === verb ? ship : { why: `the guard reads it as ${verb}, not ${ship.verb}` };
-  };
-  const held = shipGate(record.uuid, verb, readShip, stateFile, toolUseId, transcriptPath);
-  if (held?.spent) return `${verb} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;
+  let key = record.uuid;
+  const scope = record.answers && repoScope(record.answers, () => readShip().target?.split('#')[0] ?? null);
+  if (scope) {
+    if (!scope.slug || !Object.keys(scope.answers).length) {
+      return `The approving prompt asks per repo and names no question for ${scope.slug ?? `this call's repo (the guard could not read it: ${readShip().why}; run the call on its own)`} — ${verb} needs an answer whose question leads with its repo name. Nothing was spent. ${askRemedy(verb)}`;
+    }
+    // A refusal on any of the repo's own questions wins.
+    if (!isApproving(scope.answers) || Object.values(scope.answers).some((v) => denies(v, APPROVE_RE))) {
+      return `${verb} needs explicit user approval; the answer to the question naming ${scope.slug} does not approve it. ${askRemedy(verb)}`;
+    }
+    // One binding per owner/repo the labels name exactly.
+    key = `${record.uuid}#${scope.repo}`;
+    // An answer an earlier hook version already bound or spent whole stays that way.
+    if (record.uuid in readState(stateFile)) {
+      return `This approval already ships under the whole answer; ${verb} needs a new answer. Nothing was spent. ${askRemedy(verb)}`;
+    }
+  }
+  const held = shipGate(key, verbs, readShip, stateFile, toolUseId, transcriptPath);
+  if (held?.spent) return `${held.spent} already spent that approval — one push/PR per approving answer. ${askRemedy(verb)}`;
   if (held?.lone) {
-    return `This approval covers ${held.lone}. After its first call, a push, PR create or merge under it must be a lone command — \`[cd <abs path> && ] git push [-u] <remote> <branch>\`, \`gh pr create … [--head <branch>]\`, \`gh pr merge <N|branch> …\`, optionally ending \`2>&1 | tail -N\` — with no other steps (${held.why}). Run other steps in their own Bash call. Nothing was spent.`;
+    return `This approval covers ${held.lone}. After its first call, a push, PR create or merge under it must be a lone command — \`[cd <abs path> && ] git push [-u] <remote> <branch>\`, \`gh pr create … [--head <branch>]\`, \`gh pr merge <N|branch> …\`, optionally ending \`2>&1 | tail -N\`, or several of them for one branch joined by && — with no other steps (${held.why}). Run other steps in their own Bash call. Nothing was spent.`;
   }
   if (held?.merged) return `This approval's PR (${held.merged}) was merged, which used the approval up — ${verb} needs a new answer. ${askRemedy(verb)}`;
   if (held?.again) return `This approval already ran ${held.again} for ${held.target}; a second ${held.again} needs a new answer. ${askRemedy(verb)}`;
   if (held?.other) {
     return `This approval covers ${held.other} (the branch its first push/PR/merge shipped); ${verb} ships ${held.target}. A push, PR or merge of another branch needs its own answer. ${askRemedy(verb)}`;
+  }
+  return null;
+}
+
+// ---- 8. ship readiness (#386) --------------------------------------------------
+// Beside the approval: the tree that ships is the tree that went green. A PR
+// opens only on a commit qa.mjs stamped PASS (scripts/lib.mjs readQaStamp), and
+// merges only when its head has check runs, all under CHECK_MAX_AGE_MS old, and
+// is level with its base. Reads go through `gh api` (REST: cloud sessions have
+// no `gh pr` or GraphQL); anything unread blocks.
+
+const CHECK_MAX_AGE_MS = 60 * 60_000;
+// A check run's conclusions that count as green.
+const CHECK_GREEN = new Set(['success', 'neutral', 'skipped']);
+
+/** A `gh api` GET of `path` on `host`, parsed, or null on any failure.
+ *  `CLAUDE_SHIP_API_STUB` names a JSON file of path → response to answer from
+ *  instead (hook-process tests; a missing path reads as a failure). */
+function ghApiRead(host, path) {
+  const stub = process.env.CLAUDE_SHIP_API_STUB;
+  if (stub) {
+    try {
+      const map = JSON.parse(readFileSync(stub, 'utf8'));
+      return Object.hasOwn(map, path) ? map[path] : null;
+    } catch {
+      return null;
+    }
+  }
+  const args = ['api', ...(host === 'github.com' ? [] : ['--hostname', host]), path];
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
+  if (r.status !== 0 || r.error) return null;
+  try {
+    return JSON.parse(r.stdout);
+  } catch {
+    return null;
+  }
+}
+
+/** The commit `refs/heads/<branch>` names in `dir`, or null. */
+function localSha(dir, branch) {
+  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+  const sha = r.status === 0 ? (r.stdout || '').trim() : '';
+  return FULL_SHA.test(sha) ? sha : null;
+}
+
+const apiOf = (slug, deps) => {
+  const [host, owner, repo] = slug.split('/');
+  const read = deps.ghApi ?? ghApiRead;
+  return { owner, get: (path) => read(host, `repos/${owner}/${repo}/${path}`) };
+};
+
+/** Why `gh pr create` (call `i` of `calls`) may not open its PR, or null. The
+ *  commit is the one a push earlier in the chain sends, else the remote
+ *  branch's head; its qa.mjs stamp is read where that commit was read. */
+function createReady(calls, i, deps) {
+  const c = calls[i];
+  const push = calls.slice(0, i).findLast((x) => x.verb === 'git push');
+  let sha;
+  let dir;
+  if (push) {
+    sha = localSha(push.dir, push.branch);
+    dir = push.dir;
+    if (!sha) return `the guard could not read the commit ${push.branch} names in ${push.dir}`;
+  } else {
+    const ref = apiOf(c.slug, deps).get(`git/ref/heads/${c.branch}`);
+    sha = ref?.object?.type === 'commit' && FULL_SHA.test(ref.object.sha ?? '') ? ref.object.sha : null;
+    dir = c.dir;
+    if (!sha) return `the guard could not read ${c.target}'s head on the remote (gh api)`;
+  }
+  const stamp = dir && currentBranch(dir) !== null ? (deps.stamp ?? readQaStamp)(dir, sha) : null;
+  const at = `${sha.slice(0, 12)} (${c.target})`;
+  if (stamp?.verdict === 'PASS') return null;
+  if (stamp) return `gh pr create would open a PR on ${at}, whose qa.mjs verdict is FAIL: fix it, commit, and run qa.mjs again`;
+  const where = dir && currentBranch(dir) !== null ? dir : 'no checkout (run it from the repo)';
+  return `gh pr create would open a PR on ${at}, which has no qa.mjs PASS stamp in ${where}: run \`node ~/code/claude-config/scripts/qa.mjs <repo>\` on a clean tree at that commit`;
+}
+
+/** Did check run `a` start after `b`: by started_at when both have one, else by
+ *  id. Null when neither tells them apart. */
+function laterRun(a, b) {
+  const [ta, tb] = [Date.parse(a?.started_at ?? ''), Date.parse(b?.started_at ?? '')];
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta > tb;
+  if (typeof a?.id === 'number' && typeof b?.id === 'number' && a.id !== b.id) return a.id > b.id;
+  return null;
+}
+
+const skippedRun = (r) => r?.status === 'completed' && r?.conclusion === 'skipped';
+
+/** A head's check runs as `{ current, twice }`. Every run the API returns
+ *  counts: its default filter=latest already keeps only the latest attempt of a
+ *  name in a suite, and two runs of one name left in a suite are two jobs. Across
+ *  suites (a workflow on both push and pull_request, or two workflows with a job
+ *  of one name) a cancelled or stale (finished green over CHECK_MAX_AGE_MS before
+ *  `now`) run is dropped when a later run of its name in another suite finished
+ *  green, not skipped, and fresh. A red run is never dropped. `twice`: the names
+ *  that ran in more than one suite. A run with no name, or no suite, stands alone. */
+function latestRuns(runs, now) {
+  const age = (r) => now - Date.parse(r?.completed_at ?? r?.started_at ?? '');
+  const freshGreen = (r) => r?.status === 'completed' && CHECK_GREEN.has(r?.conclusion) && !skippedRun(r) && age(r) <= CHECK_MAX_AGE_MS;
+  const supersedable = (r) => r?.status === 'completed' && (r?.conclusion === 'cancelled' || (CHECK_GREEN.has(r?.conclusion) && age(r) > CHECK_MAX_AGE_MS));
+  const suiteOf = new Map();
+  const byName = new Map();
+  for (const r of runs) {
+    const id = r?.check_suite?.id;
+    suiteOf.set(r, typeof id === 'number' || (typeof id === 'string' && id) ? id : {});
+    const name = typeof r?.name === 'string' ? r.name : {};
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(r);
+  }
+  const current = [];
+  const twice = new Set();
+  for (const [name, each] of byName) {
+    if (new Set(each.map((r) => suiteOf.get(r))).size > 1) twice.add(name);
+    current.push(...each.filter((r) => !supersedable(r) || !each.some((s) => suiteOf.get(s) !== suiteOf.get(r) && freshGreen(s) && laterRun(s, r) === true)));
+  }
+  return { current, twice };
+}
+
+/** Why `gh pr merge` (call `i` of `calls`) may not merge, or null: its PR (by
+ *  number, else the one open PR for its branch) needs check runs on its head,
+ *  every one latestRuns keeps finished green and none older than
+ *  CHECK_MAX_AGE_MS, and a head not behind its base. The guard reads that head
+ *  before the chain runs, so a push earlier in the chain must send the commit
+ *  already there. */
+function mergeReady(calls, i, deps) {
+  const c = calls[i];
+  const api = apiOf(c.slug, deps);
+  let pr;
+  if (c.pr) pr = api.get(`pulls/${c.pr}`);
+  else {
+    const list = api.get(`pulls?head=${encodeURIComponent(`${api.owner}:${c.branch}`)}&state=open`);
+    if (!Array.isArray(list)) return `the guard could not read the open PR for ${c.target} (gh api)`;
+    if (list.length !== 1) return list.length ? `${c.target} has ${list.length} open PRs: name one by number` : `${c.target} has no open PR`;
+    pr = api.get(`pulls/${list[0].number}`);
+  }
+  const n = c.pr ?? pr?.number ?? '?';
+  const sha = pr?.head?.sha;
+  const base = pr?.base?.ref;
+  if (!FULL_SHA.test(sha ?? '') || !base) return `the guard could not read PR #${n}'s head and base (gh api)`;
+  if (pr.head.ref !== c.branch) return `PR #${n}'s head is ${pr.head.ref}, which is not ${c.branch}`;
+  const push = calls.slice(0, i).findLast((x) => x.verb === 'git push');
+  if (push) {
+    const sent = localSha(push.dir, push.branch);
+    if (!sent) return `the guard could not read the commit ${push.branch} names in ${push.dir}`;
+    if (sent !== sha) {
+      return `this chain pushes ${sent.slice(0, 12)} (${push.target}) but PR #${n}'s head is ${sha.slice(0, 12)}: the guard read that head's checks before the push moves it, so the merge would land a commit CI has not run on. Run the push alone, wait for CI to go green on the new head, then merge`;
+    }
+  }
+  const checks = api.get(`commits/${sha}/check-runs?per_page=100`);
+  const runs = checks?.check_runs;
+  if (!Array.isArray(runs) || typeof checks.total_count !== 'number' || runs.length < checks.total_count) return `the guard could not read every check run on PR #${n}'s head ${sha.slice(0, 12)} (gh api)`;
+  if (!runs.length) return `PR #${n}'s head ${sha.slice(0, 12)} has no check runs: CI has not run on it (while Actions is off, every merge blocks — intended, #386)`;
+  const now = (deps.now ?? Date.now)();
+  const { current, twice } = latestRuns(runs, now);
+  // A block on a name that ran in more than one suite asks for each suite's re-run.
+  const both = (rs) => {
+    const names = [...new Set(rs.filter((r) => twice.has(r.name)).map((r) => r.name))];
+    return names.length ? ` (${names.join(', ')} ran in more than one check suite: re-run each workflow run that holds ${names.length > 1 ? 'one' : 'it'})` : '';
+  };
+  const busy = current.filter((r) => r.status !== 'completed');
+  if (busy.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks still running: ${busy.map((r) => r.name ?? '?').join(', ')}. Wait for them to finish green, then merge`;
+  let oldest = Infinity;
+  for (const r of current) {
+    const t = Date.parse(r?.completed_at ?? r?.started_at ?? '');
+    if (!Number.isFinite(t)) return `the guard could not read when check ${r?.name ?? '?'} on PR #${n} ran (gh api)`;
+    oldest = Math.min(oldest, t);
+  }
+  const red = current.filter((r) => !CHECK_GREEN.has(r.conclusion));
+  if (red.length) return `PR #${n}'s head ${sha.slice(0, 12)} has checks that did not pass: ${red.map((r) => `${r.name ?? '?'} (${r.conclusion ?? 'no conclusion'})`).join(', ')}. Fix them, push, and merge once CI is green${both(red)}`;
+  if (now - oldest > CHECK_MAX_AGE_MS) {
+    const stale = current.filter((r) => now - Date.parse(r.completed_at ?? r.started_at) > CHECK_MAX_AGE_MS);
+    return `PR #${n}'s checks are older than 60 minutes (the oldest ran ${Math.round((now - oldest) / 60_000)} min ago): re-run them, so the green is today's${both(stale)}`;
+  }
+  const cmp = api.get(`compare/${base}...${sha}`);
+  if (typeof cmp?.behind_by !== 'number') return `the guard could not compare PR #${n}'s head with ${base} (gh api)`;
+  if (cmp.behind_by > 0) return `PR #${n}'s head is ${cmp.behind_by} commits behind ${base}: update the branch, and merge once CI is green on it`;
+  return null;
+}
+
+/** Does gh call `args` (every word after `gh`) ask for `gh pr <action>`'s help?
+ *  Only a `--help`/`-h` no earlier flag can take as its value, before any `--`:
+ *  a flag the guard doesn't read may take the next word, so it ends the scan. */
+function asksHelp(action, args) {
+  const [value, bool] = action === 'create' ? [CREATE_VALUE, CREATE_BOOL] : [MERGE_VALUE, MERGE_BOOL];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--help' || a === '-h') return true;
+    if (a === '--') return false;
+    if (!a.startsWith('-') || bool.has(a) || (a.startsWith('--') && a.includes('='))) continue;
+    if (!value.has(a)) return false;
+    i++;
+  }
+  return false;
+}
+
+/** Is every `gh pr create`/`merge` in `raw` — `n` of them — a help call, read
+ *  off the canonical tokenizer's words? A command it can't lex is not: a
+ *  `# --help` is a shell comment gh never sees. */
+function helpOnly(raw, tool, n) {
+  const lexed = shipTokens(String(raw ?? ''), tool === 'PowerShell');
+  if (lexed.why) return false;
+  const calls = [[]];
+  for (const t of lexed.tokens) {
+    if (t.op) calls.push([]);
+    else if (t.word !== undefined) calls.at(-1).push(t.word);
+  }
+  const pr = calls
+    .filter((w) => w[0] === 'gh')
+    .map((w) => {
+      const nonFlag = w.slice(1).filter((a, i, all) => !a.startsWith('-') && !/^(?:-R|--repo)$/.test(all[i - 1]));
+      return { sub: nonFlag[0], action: nonFlag[1], args: w.slice(1) };
+    })
+    .filter((c) => c.sub === 'pr' && (c.action === 'create' || c.action === 'merge'));
+  return pr.length === n && pr.every((c) => asksHelp(c.action, c.args));
+}
+
+/** shipCalls on `raw` up to its last gated call, when only non-gated steps
+ *  follow that call after a `&&` or `;`: they run once it is done, so they
+ *  can't change what it ships. Null when no such cut reads. */
+function shipHead(raw, cwd, tool, deps) {
+  const text = String(raw ?? '');
+  for (const t of shipTokens(text, tool === 'PowerShell').tokens) {
+    if ((t.op !== '&&' && t.op !== ';') || gatedVerbs(text.slice(t.end), cwd, tool).length) continue;
+    const head = shipCalls(text.slice(0, t.at), cwd, tool, deps);
+    return head.why ? null : head;
+  }
+  return null;
+}
+
+/** 8. Why a `gh pr create` or `gh pr merge` in `raw` may not ship yet (#386), or
+ *  null; a lone push, `--disable-auto`, a `--help`/`-h` call and every non-gated
+ *  command read nothing. Non-gated steps after the last gated call are let
+ *  through (shipHead); anything before it must be canonical. Runs before the
+ *  approval check, so a block never spends an approval.
+ *  `deps`: `ghApi(host, path)` (default `gh api`), `now()`, `stamp(dir, sha)`
+ *  and canonicalShip's `prHead`. */
+export function shipReadyReason(raw, cwd, tool = null, deps = {}) {
+  const verbs = gatedVerbs(raw, cwd, tool);
+  const prVerbs = verbs.filter((v) => v !== 'git push');
+  if (!prVerbs.length) return null;
+  // Help ships nothing; the approval gate still reads it as main does.
+  if (helpOnly(raw, tool, prVerbs.length)) return null;
+  let read = shipCalls(raw, cwd, tool, deps);
+  if (read.why) read = shipHead(raw, cwd, tool, deps) ?? read;
+  const seen = read.calls?.map((c) => c.verb).sort().join() ?? '';
+  const why = read.why ?? (seen === [...verbs].sort().join() ? null : `the guard reads it as ${verbs.join(', ')}`);
+  // pushGateReason blocks every such multi-verb command unspent, in its own words.
+  if (why && verbs.length > 1) return null;
+  if (why) {
+    // A lone --disable-auto merges nothing; only canonicalShip could tell, so a
+    // command it can't read stays blocked.
+    return `${prVerbs.join(' and ')} ships only a verified head, and the guard can't read which commit or PR this command ships (${why}). Run it as a lone canonical command — \`gh pr create … [--head <branch>]\`, \`gh pr merge <N|branch> …\`, optionally after \`git push <remote> <branch> &&\` — #386. Nothing was spent.`;
+  }
+  for (const [i, c] of read.calls.entries()) {
+    let reason = null;
+    if (c.verb === 'gh pr create') reason = createReady(read.calls, i, deps);
+    else if (c.verb === 'gh pr merge' && (c.use.merge || c.use.auto)) reason = mergeReady(read.calls, i, deps);
+    if (reason) return `${reason} (#386). Nothing was spent.`;
   }
   return null;
 }
@@ -2177,14 +2642,15 @@ export function issueBodyReason(raw, cwd, transcriptPath, stateFile = issueBodyS
   // (`&& echo done`), or a group's lone `}` (it runs nothing): any other step
   // may write it first. A stage starts beside gh, so its `>`, `>>`, `>|`, `&>`
   // or `N>file` may truncate the file before gh reads it; an fd dup (`2>&1`,
-  // `>&2`) and `>/dev/null` write no file.
+  // `2>& 1`, `>&2`) and `>/dev/null`, `/dev/stdout` or `/dev/stderr` write no file.
   const writesFile = (o) => {
     const rw = words(o.text, true).map((w) => w.replace(/"(?:[^"\\]|\\[\s\S])*"|'[^']*'/g, '""'));
     return rw.some((w, i) => {
       const at = w.indexOf('>');
       if (at < 0) return false;
-      const to = w.slice(at).replace(/^>[>|]?/, '') || (rw[i + 1] ?? '');
-      return !/^(?:&(?:\d+|-)|\/dev\/null)$/.test(to);
+      let to = w.slice(at).replace(/^>[>|]?/, '') || (rw[i + 1] ?? '');
+      if (to === '&') to += rw[i + 1] ?? '';
+      return !/^(?:&(?:\d+|-)|\/dev\/(?:null|stdout|stderr))$/.test(to);
     });
   };
   const readFile = (c, file, what) => {
@@ -2206,6 +2672,7 @@ export function issueBodyReason(raw, cwd, transcriptPath, stateFile = issueBodyS
     `no approval opens it. Write the body with \`gh issue edit ${/^\d+$/.test(n ?? '') ? n : '<N>'} --body-file <file>\`, which rule 13 checks against the live body.`;
   const apiReason = (api, c) => {
     if (api.n !== undefined) return `This \`gh api\` call writes the body of issue ${api.n}, which the guard can't check — ${apiRoute(api.n)}`;
+    if (api.why) return `This \`gh api\` call may write an issue body, which the guard can't check (${api.why}) — ${apiRoute(null)}`;
     for (const q of api.queries) {
       let { text, why } = q;
       if (q.file !== undefined) ({ text, why } = readFile(c, q.file, 'query file'));
@@ -2334,8 +2801,11 @@ function currentBranch(repo) {
  *  claude-config main checkout, as its block reason, or null. */
 export function branchRules(raw, cwd, tool = null) {
   for (const g of gitCalls(scrub(raw), cwd, tool)) {
-    const reason = callRule(g);
-    if (reason) return reason;
+    // Each repo the call may run in: a failed cd leaves the shell where it was (#382).
+    for (const repo of [g.repo, ...g.alts]) {
+      const reason = callRule({ ...g, repo });
+      if (reason) return reason;
+    }
   }
   return null;
 }
@@ -2391,6 +2861,7 @@ function guard(payload) {
     staticCheck(cmd, cwd, tool) ||
     branchRules(cmd, cwd, tool) ||
     issueBodyReason(cmd, cwd, payload?.transcript_path, undefined, payload?.tool_use_id, tool, { pending }) ||
+    shipReadyReason(cmd, cwd, tool) ||
     pushGateReason(cmd, cwd, payload?.transcript_path, undefined, payload?.tool_use_id, tool);
   if (reason) block(reason);
   // Last, so a command another rule blocks never spends the clearance.

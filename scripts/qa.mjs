@@ -27,10 +27,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import net from 'node:net';
-import { die, git, isBunRepo, isMain, log, parseArgs, readIfExists, resolveRepo } from './lib.mjs';
+import { cleanHead, die, git, isBunRepo, isMain, log, parseArgs, qaStampFile, readIfExists, resolveRepo } from './lib.mjs';
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
@@ -66,17 +67,27 @@ async function main() {
   const h = lock.holder;
   const waitLine = `qa-lock: waited ${(lock.waitedMs / 1000).toFixed(1)} s${h ? ` for pid ${h.pid}, repo ${h.repo}, session ${h.session}` : ''}\n`;
 
+  // The verdict run (#386): a full run, no --gate or --changed, stamps HEAD when the tree is clean.
+  const verdictRun = !args.gate && !args.changed;
+  const before = verdictRun ? cleanHead(repo) : null;
+  const runs = [...wanted];
+  const testGate = verdictRun && wanted.find((g) => g.name === 'test');
+  if (testGate) runs.push(shiftedGate(testGate));
+
   let failed = 0;
-  for (const g of wanted) {
+  const results = [];
+  for (const g of runs) {
     if (g.name === 'e2e') await warnIfPortBusy();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logFile = join(logDir, `${basename(repo)}-${stamp}-${g.name}.log`);
-    const r = spawnSync(g.cmd, { cwd: repo, shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+    const env = g.nodeOptions ? { ...process.env, NODE_OPTIONS: g.nodeOptions } : process.env;
+    const r = spawnSync(g.cmd, { cwd: repo, shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env });
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
     writeFileSync(logFile, waitLine + out);
     const code = r.status ?? -1;
-    log(`EXIT:${code} ${g.name} (${g.cmd})`);
+    log(`EXIT:${code} ${g.name} (${g.cmd}${g.nodeOptions ? ', node clock +365 d' : ''})`);
     const verdict = gateVerdict(g, code, out);
+    results.push({ name: g.name, code, ok: verdict.ok });
     if (!verdict.ok) {
       failed++;
       if (verdict.reason) log(`  ${verdict.reason}`);
@@ -85,12 +96,53 @@ async function main() {
       log(`  FULL_LOG: ${logFile}`);
     } else {
       // All four coverage metrics, when the runner printed them — never quote fewer.
-      const cov = out.split(/\r?\n/).filter((l) => /(Statements|Branches|Functions|Lines)\s*[:|]/.test(l)).slice(0, 8);
-      for (const l of cov) log(`  ${l.trim()}`);
+      for (const l of coverageLines(out)) log(`  ${l}`);
     }
   }
+  log(`qa-stamp: ${verdictRun ? writeStamp(repo, before, failed === 0, results) : `none (${args.gate ? '--gate' : '--changed'} runs a subset; only the full run is a verdict)`}`);
   await lock.release();
   process.exit(failed === 0 ? 0 : 1);
+}
+
+// ---- verdict stamp and clock shift (#386) ------------------------------------------------
+
+const CLOCK_SHIFT = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'clock-shift.mjs')).href;
+
+/** The test gate again, under NODE_OPTIONS that preload clock-shift.mjs (node a year ahead). */
+export function shiftedGate(gate, nodeOptions = process.env.NODE_OPTIONS) {
+  const prev = (nodeOptions || '').trim();
+  const opt = `--import=${CLOCK_SHIFT}`;
+  return { ...gate, name: `${gate.name}+365d`, nodeOptions: prev.includes(opt) ? prev : `${prev} ${opt}`.trim() };
+}
+
+/** Stamp the verdict for `before`'s HEAD when the tree is clean and unchanged since the
+ *  run began; → the console line's tail: `PASS <sha>`, `FAIL <sha>` or `none (<why>)`. */
+function writeStamp(repo, before, pass, gates) {
+  if (before.why) return `none (${before.why})`;
+  const after = cleanHead(repo);
+  if (after.sha !== before.sha) return `none (HEAD or the tree changed during the run: ${after.why ?? `now ${after.sha}`})`;
+  const file = qaStampFile(repo, before.sha);
+  if (!file) return 'none (the git common dir could not be read)';
+  const verdict = pass ? 'PASS' : 'FAIL';
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify({ sha: before.sha, verdict, at: new Date().toISOString(), gates })}\n`);
+    renameSync(tmp, file);
+  } catch (e) {
+    return `none (could not write ${file}: ${e.message})`;
+  }
+  return `${verdict} ${before.sha}`;
+}
+
+/** A coverage summary line: istanbul's text-summary (`Statements   : 95.2% ( 100/105 )`) or its
+ *  text table's header and `All files` row. Anchored to the line start, so a test name holding
+ *  `Lines:` (`ok 981 - failLines: ...`) is not quoted as coverage (#499). */
+const COVERAGE_LINE = /^\s*(?:(?:Statements|Branches|Functions|Lines)\s*:\s*(?:[\d.]+|Unknown)%|File\s*\|.*%\s*Lines\s*\||All files\s*\|)/;
+
+/** The coverage lines of a green gate's output, trimmed, at most 8. */
+export function coverageLines(out) {
+  return out.split(/\r?\n/).filter((l) => COVERAGE_LINE.test(l)).slice(0, 8).map((l) => l.trim());
 }
 
 // ---- suite lock (#384) ---------------------------------------------------------------
@@ -120,7 +172,9 @@ export function procStart(pid, spawn = spawnSync, platform = process.platform) {
     platform === 'win32'
       ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${Number(pid)} -ErrorAction Stop).StartTime.ToFileTimeUtc()`]]
       : ['ps', ['-o', 'lstart=', '-p', String(Number(pid))]];
-  const r = spawn(cmd, argv, { encoding: 'utf8', windowsHide: true, timeout: START_READ_TIMEOUT_MS }); // a timeout leaves status null
+  // lstart is local time: pin TZ and locale so waiters in other zones read one holder alike (#393)
+  const env = platform === 'win32' ? process.env : { ...process.env, TZ: 'UTC', LC_ALL: 'C' };
+  const r = spawn(cmd, argv, { encoding: 'utf8', windowsHide: true, timeout: START_READ_TIMEOUT_MS, env }); // a timeout leaves status null
   const out = (r.stdout ?? '').trim();
   return r.status === 0 && out ? out : null;
 }
@@ -174,19 +228,35 @@ function readLock(dir) {
 
 const removeDir = (d) => rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
-/** Break the stale lock `seen` unless someone changed it first; true when it was broken. */
-async function takeOver(dir, seen) {
+/**
+ * Break the stale lock `seen` unless someone changed it first; true when it was broken.
+ * `afterStaleStat` is a test seam between a stale mutex's stat and its removal.
+ */
+export async function takeOver(dir, seen, { afterStaleStat } = {}) {
   const mutex = `${dir}.takeover`;
   try {
     mkdirSync(mutex);
   } catch {
-    let age = 0;
+    let st = null;
     try {
-      age = Date.now() - statSync(mutex).mtimeMs;
+      st = statSync(mutex);
     } catch {
       // the other taker just finished
     }
-    if (age > TAKEOVER_STALE_MS) await removeDir(mutex);
+    if (st && Date.now() - st.mtimeMs > TAKEOVER_STALE_MS) {
+      afterStaleStat?.();
+      // rename is atomic: remove only the mutex we stat'd, and put back a newer one we grabbed by mistake (#393)
+      const tomb = `${mutex}.${process.pid}.${Date.now()}`;
+      try {
+        renameSync(mutex, tomb);
+        const moved = statSync(tomb);
+        if (moved.ino === st.ino && moved.mtimeMs === st.mtimeMs) await removeDir(tomb);
+        else if (existsSync(mutex)) await removeDir(tomb);
+        else renameSync(tomb, mutex);
+      } catch {
+        // gone already: the other taker finished
+      }
+    }
     return false; // another waiter is taking over; poll again
   }
   try {
@@ -202,9 +272,9 @@ async function takeOver(dir, seen) {
  * Wait for and hold the suite lock at `dir`. Logs the holder once per distinct holder it
  * waits on, and each takeover. → { waitedMs, holder (the first one waited on, or null), release() }.
  */
-export async function acquireSuiteLock({ dir, repo, session = sessionName(), log: say = log, pollMs = 500 }) {
+export async function acquireSuiteLock({ dir, repo, session = sessionName(), log: say = log, pollMs = 500, startOf = procStart }) {
+  const start = startOf(process.pid); // before t0: waitedMs is the queue time, not this read (#393)
   const t0 = Date.now();
-  const start = procStart(process.pid);
   const mine = JSON.stringify({ pid: process.pid, start, repo, session, since: t0 });
   mkdirSync(join(dir, '..'), { recursive: true });
   let holder = null;

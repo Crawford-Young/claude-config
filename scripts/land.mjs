@@ -12,7 +12,8 @@
 //
 // start: fetch → worktree add chore/<slug> from origin/main → apply the main
 //        checkout's diff for the named paths (untracked files copied) →
-//        commit. Pushing and opening the PR stay with the user's approval.
+//        commit → name any repo that vendors a changed file (harness-map.json
+//        consumers, #281). Pushing and opening the PR stay with the user's approval.
 // sync:  with no path, fast-forward main (refuses staged changes, unstaged
 //        edits in files the incoming commits touch, divergence, or any
 //        branch but main). With paths (start lane only): verify the live edits match
@@ -39,6 +40,7 @@ import {
   workspaceRoot,
   worktreesDir,
 } from './lib.mjs';
+import { consumerNotices } from './harness-map.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
@@ -111,6 +113,12 @@ function cmdStart() {
   gitOrDie(wt, ['commit', '-m', msg]);
   log(`committed on chore/${slug} in ${wt}:`);
   log(staged.out);
+  // A repo that vendors a file this commit changed breaks silently at its next PR (#281).
+  const mapFile = join(wt, 'harness-map.json');
+  if (existsSync(mapFile)) {
+    const landed = gitOrDie(wt, ['diff', '--name-only', '--no-renames', 'HEAD~1', 'HEAD']).split('\n');
+    for (const n of consumerNotices(JSON.parse(readFileSync(mapFile, 'utf8')), landed)) log(`NOTICE: ${n}`);
+  }
   log('next: get user approval, then push (git push -u origin chore/' + slug + ') and open the PR (rebase-merge).');
 }
 
@@ -347,10 +355,12 @@ function refuseOtherRepoCwd() {
   const cwd = process.cwd();
   const here = commonDir(cwd);
   if (here === null || here === commonDir(cfg)) return;
-  const top = git(cwd, ['rev-parse', '--show-toplevel']).out || cwd;
+  const slash = (p) => p.replace(/\\/g, '/');
+  const top = slash(git(cwd, ['rev-parse', '--show-toplevel']).out || cwd);
+  const cfgPath = slash(cfg);
   die(
-    `sync acts on claude-config (${cfg}), but the cwd is inside a different git repo (${top}) — nothing was fetched or reset. ` +
-      `To fast-forward that repo instead: git -C "${top}" merge --ff-only origin/main; to sync claude-config, re-run sync from inside ${cfg}.`,
+    `sync acts on claude-config (${cfgPath}), but the cwd is inside a different git repo (${top}) — nothing was fetched or reset. ` +
+      `To fast-forward that repo instead: git -C "${top}" merge --ff-only origin/main; to sync claude-config, re-run sync from inside ${cfgPath}.`,
   );
 }
 

@@ -49,5 +49,5 @@ Both are idempotent and dynamic — a new skill directory or workspace doc links
 - Local commits need no approval; push, PR create and PR merge need the user's explicit approval, and one approval covers a PR's whole ship (`hooks/README.md`).
 - Reflect runs when the user asks or once at batch or epic close, never per merged PR (`skills/reflect/SKILL.md`).
 - Gates: `node --test scripts/test/*.test.mjs`, `node scripts/verify-frontmatter.mjs`, `node scripts/harness-map.mjs check` and `node scripts/audit.mjs --stamps` (CI).
-- `harness-map.json` is the wiring map: every part, what it calls, gates or feeds. Read it before opening files one by one.
+- `harness-map.json` is the wiring map: every part, what it calls, gates or feeds. Read it before opening files one by one. Its `consumers` list names the repos that vendor or parity-check a file here (strate: `scripts/prices.json`, `scripts/audit*.mjs`); CI and `land.mjs start` warn with the re-vendor action when a change touches one.
 - New rules are one imperative line; incident stories go to `docs/harness-evolution/archive/rule-history.md`. A rule that must hold every time becomes a hook, then its prose is deleted.

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { execHarness, spawnHarness, tempDir } from './_spawn.mjs';
-import { mkdirSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
@@ -555,6 +555,18 @@ test('new --base <b> cuts from origin/<b> when it exists on the remote (#280)', 
   assert.equal(headOf(join(root, '.worktrees', 'app-fromremote')), sha);
   assert.match(r.stdout, /from origin\/develop/);
   assert.doesNotMatch(r.stdout, /WARNING: new branch is not clean/);
+});
+
+test('new makes one network call (fetch, no ls-remote) when origin has the base branch (#453)', () => {
+  const root = tempDir('wt-');
+  const repo = makeRepoWithOrigin(root);
+  const trace = join(root, 'trace.log');
+  const r = spawnHarness(script, ['new', repo, 'onecall'], { env: { CLAUDE_WORKSPACE_ROOT: root, GIT_TRACE: trace } });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = readFileSync(trace, 'utf8').split('\n');
+  const count = (verb) => lines.filter((l) => new RegExp(`git ${verb}( |$)`).test(l) && /built-in|run_command/.test(l)).length;
+  assert.equal(count('ls-remote'), 0, 'no ls-remote probe when the fetch succeeds');
+  assert.equal(count('fetch'), 1, 'exactly one fetch');
 });
 
 test('new --base <local branch never pushed> succeeds from that branch and names it (#280)', () => {

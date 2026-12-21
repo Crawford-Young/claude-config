@@ -412,7 +412,10 @@ test('spend: a corrupt day cache counts as stale and kicks a refresh', async () 
     mkdirSync(spend);
     const day = join(spend, `day-${localDay(new Date())}.json`);
     writeFileSync(day, '{"usd":4');
-    const env = { ...NOREG, CLAUDE_SPEND_DIR: spend, CLAUDE_PROJECTS_DIR: join(root, 'projects'), CLAUDE_SPEND_NO_REFRESH: '' };
+    // The worker runs under `env` alone: it carries NODE_OPTIONS, so under qa.mjs's test+365d gate
+    // (scripts/clock-shift.mjs) the worker prices the same day this test reads.
+    const nodeOptions = process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {};
+    const env = { ...NOREG, ...nodeOptions, CLAUDE_SPEND_DIR: spend, CLAUDE_PROJECTS_DIR: join(root, 'projects'), CLAUDE_SPEND_NO_REFRESH: '' };
     assert.ok(!plain(render(json('no-rate-limits.json'), env)).includes('day $'));
     const t0 = performance.now();
     while (existsSync(spendLock(spend)) || !readFileSync(day, 'utf8').endsWith('}')) {

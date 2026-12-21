@@ -1251,7 +1251,7 @@ test('staleStamps: issue-only stamps, unknown lines and models newer than prices
   assert.deepEqual(staleOf('Opus 4 with no stamp at all'), []);
 });
 
-test('checkStamps scans the CLAUDE.md chain, workspace/docs/, agents/ and skills/, nothing else', () => {
+test('checkStamps scans the CLAUDE.md chain, workspace/docs/, agents/, rules/ and skills/, nothing else', () => {
   const root = tempDir('stamps-');
   const put = (rel, text) => {
     mkdirSync(join(root, rel, '..'), { recursive: true });
@@ -1267,8 +1267,17 @@ test('checkStamps scans the CLAUDE.md chain, workspace/docs/, agents/ and skills
   put('workspace/docs/api.md', old);
   put('workspace/docs/deep/more.md', old);
   put('workspace/notes.md', old);
+  put('rules/testing-traps.md', old);
+  put('rules/deep/more.md', old);
   const found = checkStamps(root, GEN_PRICES).map(({ file, line }) => `${file}:${line}`);
-  assert.deepEqual(found.sort(), ['agents/ROUTING.md:1', 'skills/x/SKILL.md:1', 'skills/x/references/more.md:1', 'workspace/CLAUDE.md:2', 'workspace/docs/api.md:1', 'workspace/docs/deep/more.md:1', 'workspace/web/CLAUDE.md:1']);
+  assert.deepEqual(found.sort(), ['agents/ROUTING.md:1', 'rules/deep/more.md:1', 'rules/testing-traps.md:1', 'skills/x/SKILL.md:1', 'skills/x/references/more.md:1', 'workspace/CLAUDE.md:2', 'workspace/docs/api.md:1', 'workspace/docs/deep/more.md:1', 'workspace/web/CLAUDE.md:1']);
+});
+
+test('the Doc reads section says it counts Read calls only and cannot see @-import loads (#349)', () => {
+  const c = createCollector({ prices: PRICES, docPrefixes: ['code/docs/'] });
+  c.add(asst('r1', usage({ input_tokens: 1, output_tokens: 1 }), { content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: '/h/code/docs/web/TESTING-TRAPS.md' } }] }), MAIN);
+  const md = renderMarkdown(c.report());
+  assert.match(md, /\*\*Doc reads\*\*[\s\S]*Read calls only[\s\S]*@-import[\s\S]*\| code\/docs\/web\/TESTING-TRAPS\.md \| 1 \|/);
 });
 
 test('the shipped prices.json prices a claude-haiku-5-5 record, dated ids included (#196)', () => {
@@ -1347,4 +1356,25 @@ test('priceCheck: the render says a tiered model is range-checked against its lo
   c.add(asst('r1', usage({ input_tokens: 1 })), MAIN);
   c.add(costStateOf({ 'claude-tiered': mu({ costUSD: 20 }) }), MAIN);
   assert.match(renderMarkdown(c.report()), /1 of 1 model-files .*long-prompt/);
+});
+
+test('runs over the line honour CLAUDE_CTX_AGENT_SOFT / CLAUDE_CTX_AGENT_HARD, as the hook does (#399)', () => {
+  const saved = { soft: process.env.CLAUDE_CTX_AGENT_SOFT, hard: process.env.CLAUDE_CTX_AGENT_HARD };
+  process.env.CLAUDE_CTX_AGENT_SOFT = '50000';
+  process.env.CLAUDE_CTX_AGENT_HARD = '100000';
+  try {
+    const c = createCollector({ prices: PRICES });
+    const one = (id, peak) => c.add(asst('r-' + id, usage({ input_tokens: peak, output_tokens: 1, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 } }), { ts: '2026-11-02T10:00:00Z' }), { sessionId: 's1', agent: { id, type: 'recon' } });
+    one('big', 120e3);
+    one('mid', 60e3);
+    one('small', 40e3);
+    const r = c.report().time.overLine;
+    assert.deepEqual([r.soft, r.hard, r.over, r.overSoft], [50e3, 100e3, 1, 2]);
+    assert.match(renderMarkdown(c.report(), { top: 5 }), /1 of 3 runs over 100k; 2 over the 50k soft line/);
+  } finally {
+    for (const [k, v] of [['CLAUDE_CTX_AGENT_SOFT', saved.soft], ['CLAUDE_CTX_AGENT_HARD', saved.hard]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

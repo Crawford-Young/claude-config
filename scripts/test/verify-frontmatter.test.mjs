@@ -670,3 +670,54 @@ test('nested rules are checked and reported by their path under rules/', () => {
   assert.match(out, /rules\/web\/bad\.md: no paths:/);
   assert.doesNotMatch(out, /rules\/web\/ok\.md: no paths:/);
 });
+
+// Resident caps for agent files, agents/ROUTING.md and rules (#387).
+const agentPadded = (bytes) => {
+  const base = VALID_AGENT;
+  return base + 'a'.repeat(bytes - Buffer.byteLength(base, 'utf8') - 1) + '\n';
+};
+
+test('an agent file over its cap fails, naming the file and its bytes', () => {
+  const agentsRoot = agentsRootWith({ 'implementer.md': agentPadded(5633) });
+  const { status, out } = run(validSkillsRoot(), agentsRoot, validWorkspaceRoot());
+  assert.equal(status, 1, out);
+  assert.match(out, /agents\/implementer\.md: 5633 B, over the cap of 5632 B/);
+});
+
+test('an agent file at its cap passes', () => {
+  const agentsRoot = agentsRootWith({ 'implementer.md': agentPadded(5632) });
+  const { status, out } = run(validSkillsRoot(), agentsRoot, validWorkspaceRoot());
+  assert.equal(status, 0, out);
+});
+
+test('an agent with no table entry falls under the default agent cap', () => {
+  const agentsRoot = agentsRootWith({ 'newbie.md': agentPadded(7169) });
+  const { status, out } = run(validSkillsRoot(), agentsRoot, validWorkspaceRoot());
+  assert.equal(status, 1, out);
+  assert.match(out, /agents\/newbie\.md: 7169 B, over the cap of 7168 B/);
+});
+
+test('agents/ROUTING.md over its cap fails', () => {
+  const agentsRoot = agentsRootWith({ 'demo-agent.md': VALID_AGENT, 'ROUTING.md': 'r'.repeat(10241) });
+  const { status, out } = run(validSkillsRoot(), agentsRoot, validWorkspaceRoot());
+  assert.equal(status, 1, out);
+  assert.match(out, /agents\/ROUTING\.md: 10241 B, over the cap of 10240 B/);
+});
+
+test('a rule over its cap fails, naming the file and its bytes', () => {
+  const root = validWorkspaceRoot();
+  mkdirSync(join(root, 'rules'), { recursive: true });
+  const head = '---\npaths:\n  - "**/*.ts"\n---\n';
+  writeFileSync(join(root, 'rules', 'testing-traps.md'), head + 'a'.repeat(257 - head.length), 'utf8');
+  const { status, out } = runWorkspaceCheck(root);
+  assert.equal(status, 1, out);
+  assert.match(out, /rules\/testing-traps\.md: 257 B, over the cap of 256 B/);
+});
+
+test('--over-cap prints a JSON list of over-cap files and exits 0', () => {
+  const agentsRoot = agentsRootWith({ 'implementer.md': agentPadded(5700) });
+  const none = resolve(tmpdir(), 'definitely-not-a-synced-root-6153');
+  const r = spawnHarness(CHECK, ['--over-cap', '--skills', validSkillsRoot(), '--agents', agentsRoot, '--workspace', validWorkspaceRoot(), '--synced-skills', none, '--synced-plugins', none]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [{ rel: 'agents/implementer.md', bytes: 5700, cap: 5632 }]);
+});

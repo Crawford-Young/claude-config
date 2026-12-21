@@ -10,12 +10,13 @@
 // a description that parses to a non-bare agent name (#272, #318). --with-agents also keeps every
 // subagent run under a kept main window, whatever its own charge, each listed under that charge:
 // a batch director (topic charge) with the agents it ran (issue charges) in one report (#389).
+// It warns on stderr for each agent whose issue falls outside its director's `batch-<A>-<B>` range: the window was reused without a /rename (#436).
 // --idle-gap <min> (default 10) is the silence that counts as away, not active.
 // Agent spend is also split per type × model × effort (#113), each row with the share of
 // its runs that needed a warm redo or an escalation and a flag where that share is clearly
 // worse than the next model line up (#370). --stamps reads no
 // transcripts: it lists each `verified: YYYY-MM` stamp in the CLAUDE.md chain, workspace/docs/,
-// agents/ and skills/ of --repo (default this checkout) that names a model older than its
+// agents/, rules/ and skills/ of --repo (default this checkout) that names a model older than its
 // line's newest in prices.json, and exits 1 if there is one (a normal run warns too).
 // Accounting: audit-lib.mjs.
 //
@@ -31,7 +32,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkStamps, createCollector, renderMarkdown, stampLine, transcriptWindows } from './audit-lib.mjs';
-import { chargeKey } from './lib.mjs';
+import { BARE_DAY, chargeKey, parseAgentName } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -43,7 +44,7 @@ function args(argv) {
     else if (['--session', '--since', '--until', '--root', '--docs', '--top', '--idle-gap', '--repo'].includes(a)) o[a.slice(2)] = argv[++i];
     else throw new Error(`unknown argument: ${a}`);
   }
-  for (const k of ['since', 'until']) if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(`--${k} wants YYYY-MM-DD`);
+  for (const k of ['since', 'until']) if (o[k] && !BARE_DAY.test(o[k])) throw new Error(`--${k} wants YYYY-MM-DD`);
   if (o['with-agents'] && !o.session) throw new Error('--with-agents needs --session');
   if (o['idle-gap'] !== undefined && !(+o['idle-gap'] > 0)) throw new Error('--idle-gap wants minutes > 0');
   return o;
@@ -72,6 +73,8 @@ const c = createCollector({
 let files = 0;
 const live = new Set(); // sessionIds with a kept window
 const keptWindows = new Set(); // main windows kept: --with-agents keeps every run under one
+const directors = new Map(); // kept main window -> its title
+const strays = new Map(); // `director: agent` -> warning: an agent whose issue is outside its director's batch range (#436)
 const charged = (w) => wanted && (chargeKey(w.agent?.name) ?? chargeKey(w.name)) === wanted;
 for await (const { windows, records } of transcriptWindows(o.root)) {
   const kept = o.session ? windows.filter((w) => charged(w) || (o['with-agents'] && w.agent && keptWindows.has(w.window))) : windows;
@@ -79,7 +82,12 @@ for await (const { windows, records } of transcriptWindows(o.root)) {
   if (kept.length) {
     files++;
     if (!agent) live.add(sessionId);
-    for (const w of kept) if (!w.agent) keptWindows.add(w.window);
+    for (const w of kept) if (!w.agent) (keptWindows.add(w.window), directors.set(w.window, w.name));
+    if (o['with-agents']) for (const w of kept) {
+      const range = /batch-(\d+)-(\d+)$/.exec(directors.get(w.window) ?? '');
+      const n = w.agent && parseAgentName(w.agent.name ?? w.name)?.charge?.number;
+      if (range && n && (n < +range[1] || n > +range[2])) strays.set(`${directors.get(w.window)}: ${w.agent.name ?? w.name}`, `warning: ${directors.get(w.window)}: ${w.agent.name ?? w.name} is #${n}, outside batch ${range[1]}-${range[2]} — window probably reused without a /rename`);
+    }
   } else if (!live.has(sessionId)) {
     // a file charged elsewhere (the director's own) still holds the SendMessage fix rounds sent to a kept run (#378):
     // read it for those alone, nothing of its spend or time
@@ -96,6 +104,7 @@ if (o.session && !files) {
   console.error(`nothing charged to ${wanted} (from ${o.session}) — name each agent <role>_<kind>_<target>: node ~/code/claude-config/scripts/session-name.mjs <role> <kind> <target…>`);
   process.exit(1);
 }
+for (const m of strays.values()) console.error(m);
 const report = { ...c.report(), staleStamps };
 if (o.json) console.log(JSON.stringify({ files, ...report }, null, 2));
 else console.log(`# Transcript audit — ${files} transcripts${o.session ? ` charged to ${wanted}` : ''}${o.since ? ` from ${o.since}` : ''}${o.until ? ` to ${o.until}` : ''}\n\n${renderMarkdown(report, { top: +o.top, session: !!o.session })}`);

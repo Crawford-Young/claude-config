@@ -99,6 +99,44 @@ export function readIfExists(p) {
   }
 }
 
+// ---- qa verdict stamps (#386) -----------------------------------------------------
+// qa.mjs's full run on a clean tree writes <git common dir>/qa-stamps/<HEAD sha>.json
+// ({ sha, verdict: 'PASS'|'FAIL', at, gates }); bash-guard reads it before a `gh pr create`.
+// The common dir, so every worktree of a clone shares one set.
+
+/** A full git object name: 40 hex (SHA-1) or 64 (SHA-256), lowercase. */
+export const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+/** The stamp file for `sha` in `repo`'s clone, or null when `repo` is not a git checkout or `sha` no full SHA. */
+export function qaStampFile(repo, sha) {
+  if (!repo || !FULL_SHA.test(sha ?? '')) return null;
+  const r = spawnSync('git', ['-C', repo, 'rev-parse', '--git-common-dir'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
+  const common = r.status === 0 ? (r.stdout || '').trim() : '';
+  return common ? join(resolve(repo, common), 'qa-stamps', `${sha}.json`) : null;
+}
+
+/** `repo`'s stamp for `sha` — `{ sha, verdict, at, gates }` — or null when there is none or it can't be read. */
+export function readQaStamp(repo, sha) {
+  const f = qaStampFile(repo, sha);
+  try {
+    const s = f && JSON.parse(readFileSync(f, 'utf8'));
+    return s && s.sha === sha && (s.verdict === 'PASS' || s.verdict === 'FAIL') ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `{ sha }` of `repo`'s HEAD when its tree is clean (no change, no untracked file), else `{ why }`. */
+export function cleanHead(repo) {
+  const run = (args) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', timeout: 30_000, windowsHide: true });
+  const head = run(['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (head.status !== 0) return { why: 'not a git checkout with a commit' };
+  const status = run(['status', '--porcelain']);
+  if (status.status !== 0) return { why: 'git status failed' };
+  if ((status.stdout || '').trim()) return { why: 'the tree is not clean: uncommitted or untracked files' };
+  return { sha: (head.stdout || '').trim() };
+}
+
 /** True when the lockfile names Bun as the package manager (pnpm in a Bun repo fails, strate-18). */
 export function isBunRepo(dir) {
   return ['bun.lock', 'bun.lockb'].some((f) => existsSync(join(dir, f)));
@@ -328,6 +366,9 @@ export function isChosenName(name, nameSource) {
   if (!p) return false;
   return p.form !== 'bare' || nameSource === 'user' || nameSource === 'peer';
 }
+
+/** A bare UTC day, YYYY-MM-DD: the one --since form audit.mjs takes, so reflect-gather forwards only this form. */
+export const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Grouping key for a name or title: its charge key when it parses (every form of one
  *  charge shares it), the trimmed title when it doesn't, null when there is none. */
