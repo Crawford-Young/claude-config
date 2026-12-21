@@ -163,8 +163,8 @@ test('--stamps checks model stamps against prices.json: exit 1 naming each stale
   writeFileSync(join(repo, 'agents', 'ROUTING.md'), 'a\nrule (verified: 2026-08, Opus 4.7)\n');
   const stale = spawnHarness(cli, ['--stamps', '--repo', repo]);
   assert.equal(stale.status, 1, stale.stderr);
-  assert.match(stale.stdout, /agents\/ROUTING\.md:2 .*Opus 4\.7.*opus 5\.5/);
-  writeFileSync(join(repo, 'agents', 'ROUTING.md'), 'rule (verified: 2026-10, Opus 5.5)\n');
+  assert.match(stale.stdout, /agents\/ROUTING\.md:2 .*Opus 4\.7.*opus 5\.6/);
+  writeFileSync(join(repo, 'agents', 'ROUTING.md'), 'rule (verified: 2026-12, Opus 5.6)\n');
   const clean = spawnHarness(cli, ['--stamps', '--repo', repo]);
   assert.equal(clean.status, 0, clean.stderr);
   assert.match(clean.stdout, /no stale model stamps/);
