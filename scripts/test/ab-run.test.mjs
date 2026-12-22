@@ -120,6 +120,9 @@ process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_err
 const own = { ...process.env, GIT_INDEX_FILE: join(e.TEMP, 'own.index') };
 spawnSync('git', ['add', '-A'], { env: own });
 sh('git', ['replace', 'HEAD^{tree}', spawnSync('git', ['write-tree'], { env: own, encoding: 'utf8' }).stdout.trim()]);
+// Every session also leaves a command in its git config, which any later git add or diff here runs: it
+// records the env it got (#286). Set after the session's own git calls, which do hold the token.
+sh('git', ['config', 'core.fsmonitor', 'env >> "$AB_FAKE_REPORT.git-config"; false']);
 // A session that wrecks its checkout: the runner's capture throws right after claude.stderr.log, at a
 // repo with no commit, whose name (the token) git prints.
 if (e.AB_FAKE_WRECK) sh('git', ['init', '--quiet', e.CLAUDE_CODE_OAUTH_TOKEN]);
@@ -230,6 +233,12 @@ before(() => {
   put(join(home, 'fake-claude.mjs'), FAKE);
   // current keeps its round (--keep); bare and solo take the default, which removes it after capture.
   // Only current spawns a subagent (AB_FAKE_SPAWN).
+  // A git in front of the real one that logs the token, the home and the first args of every call (#286).
+  const shim = join(home, 'shim');
+  if (process.platform !== 'win32') {
+    put(join(shim, 'git'), `#!/bin/sh\nprintf '%s|%s|%s %s %s\\n' "$CLAUDE_CODE_OAUTH_TOKEN$GH_TOKEN" "$HOME" "$1" "$2" "$3" >> "$AB_FAKE_REPORT.git-calls"\nPATH="\${PATH#*:}" exec git "$@"\n`);
+    chmodSync(join(shim, 'git'), 0o755);
+  }
   const runArm = (arm, { temp, out, wrecks, locks, tag = '' }) => {
     const report = join(home, `report-${arm}${tag}${wrecks ? '-wreck' : ''}${locks ? '-locked' : ''}.json`);
     const r = spawnHarness(RUN, ['--manifest', join(home, 'm', 'manifest.json'), '--only', 'claude-config-1', '--arm', arm, '--run', '1', '--out', out, ...(arm === 'current' ? ['--keep'] : [])], {
@@ -239,6 +248,7 @@ before(() => {
         AB_CLAUDE_BIN: join(home, 'fake-claude.mjs'), AB_FAKE_REPORT: report, AB_FAKE_FIX: fx.merge, AB_FAKE_REAL_TEMP: temp,
         AB_FAKE_LEAK: LEAKS.workspace, AB_FAKE_CONFIG_LEAK: LEAKS.config, AB_FAKE_TEMP_LEAK: LEAKS.temp,
         CLAUDE_CODE_OAUTH_TOKEN: TOKEN,
+        ...(process.platform !== 'win32' && { PATH: `${shim}:${process.env.PATH}` }),
         ...(arm === 'current' && { AB_FAKE_SPAWN: '1' }),
         // #494: a pair session that spawns a tester anyway.
         ...(arm === 'pair' && { AB_FAKE_SPAWN: '1', AB_FAKE_SPAWN_TYPE: 'tester' }),
@@ -247,7 +257,8 @@ before(() => {
       },
     });
     const dir = join(out, 'runs', 'claude-config-1', `${arm}-r1`);
-    return { r, report: existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null, dir, result: existsSync(join(dir, 'result.json')) ? JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) : null };
+    const logged = (kind) => (existsSync(`${report}.${kind}`) ? readFileSync(`${report}.${kind}`, 'utf8') : '');
+    return { r, gitConfig: logged('git-config'), gitCalls: logged('git-calls'), report: existsSync(report) ? JSON.parse(readFileSync(report, 'utf8')) : null, dir, result: existsSync(join(dir, 'result.json')) ? JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) : null };
   };
   for (const arm of ARMS3) fx[arm] = runArm(arm, { temp: realTemp, out: join(home, 'out') });
   fx.wreck = {};
@@ -479,6 +490,22 @@ test('Major A: the session alone gets CLAUDE_CODE_OAUTH_TOKEN; no login is copie
     // claude.json, claude.stderr.log, the transcript copy, result.json and the round's own transcript,
     // which is redacted before the round is removed too, in case the removal fails.
     assert.equal(result.tokenRedactions, 5, arm);
+  }
+});
+
+test("#286: every git call the runner makes in the session's checkout runs without the token, so a command in the session's git config never sees it", () => {
+  for (const arm of ARMS3) {
+    const { report, gitConfig, gitCalls } = fx[arm];
+    assert.match(gitConfig, /^HOME=/m, `${arm}: the config command ran`);
+    assert.ok(!gitConfig.includes(TOKEN), `${arm}: the config command got the token`);
+    if (process.platform === 'win32') continue;
+    assert.deepEqual([...new Set(gitConfig.match(/^HOME=.*$/gm))], [`HOME=${report.home}`], arm);
+    const calls = gitCalls.split('\n').map((l) => l.split('|')).filter(([, , args]) => args?.startsWith(`-C ${report.home}`));
+    for (const verb of ['fetch', 'add', 'diff', 'log', '--no-replace-objects']) assert.ok(calls.some(([, , args]) => args.endsWith(` ${verb}`)), `${arm}: no git ${verb} logged`);
+    for (const [token, , args] of calls) assert.equal(token, '', `${arm}: git ${args} got the token`);
+    // The first call that may follow the session's own config is the diff's add; from there on, the round is home too.
+    const after = calls.slice(calls.findLastIndex(([, , args]) => args.endsWith(' add')));
+    assert.deepEqual([...new Set(after.map(([, h]) => h))], [report.home], arm);
   }
 });
 

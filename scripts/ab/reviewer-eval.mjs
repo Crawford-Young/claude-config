@@ -34,6 +34,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { die, isMain, log, parseArgs } from '../lib.mjs';
+import { childEnv } from './ab-lib.mjs';
 import { gradeControl, gradeSeeded, parseReport, summarize } from './reviewer-grade.mjs';
 
 const AB_DIR = dirname(fileURLToPath(import.meta.url));
@@ -223,9 +224,9 @@ export function graded(file) {
   }
 }
 
-/** Run git in `dir` with no hooks and no signing; throws with git's stderr on failure. → stdout, trimmed. */
+/** Run git in `dir` with no hooks, no signing and no token in its env; throws with git's stderr on failure. → stdout, trimmed. */
 function gitIn(dir, args, env = {}) {
-  const r = spawnSync('git', ['-C', dir, '-c', `core.hooksPath=${join(dir, '.git', 'no-hooks')}`, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+  const r = spawnSync('git', ['-C', dir, '-c', `core.hooksPath=${join(dir, '.git', 'no-hooks')}`, '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: childEnv(process.env, env) });
   if (r.error) throw r.error;
   if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed in ${dir}: ${r.stderr.trim()}`);
   return r.stdout.trim();

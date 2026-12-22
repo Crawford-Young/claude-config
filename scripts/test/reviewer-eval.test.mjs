@@ -470,6 +470,24 @@ test('buildRepo amends the seed into the merge commit, keeping parent, author an
   assert.equal(sh(dir, ['diff', '--stat', 'HEAD~1', 'HEAD']).includes('a.txt'), true);
 });
 
+test('buildRepo (#286) runs git without the OAuth token or a GitHub token', { skip: process.platform === 'win32' && 'the logging git is a shell script' }, () => {
+  const f = fixture();
+  const calls = join(f.work, 'calls');
+  mkdirSync(join(f.work, 'shim'));
+  writeFileSync(join(f.work, 'shim', 'git'), `#!/bin/sh\necho "[$CLAUDE_CODE_OAUTH_TOKEN$GH_TOKEN]" >> '${calls}'\nPATH="\${PATH#*:}" exec git "$@"\n`, { mode: 0o755 });
+  const was = { ...process.env };
+  Object.assign(process.env, { PATH: `${join(f.work, 'shim')}:${was.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: 'fake-token', GH_TOKEN: 'fake-gh' });
+  try {
+    buildRepo({ source: f.src, merge: f.merge, patch: f.patch, agentFile: f.agent, dir: join(f.work, 'round') });
+  } finally {
+    for (const k of ['PATH', 'CLAUDE_CODE_OAUTH_TOKEN', 'GH_TOKEN']) {
+      if (was[k] === undefined) delete process.env[k];
+      else process.env[k] = was[k];
+    }
+  }
+  assert.deepEqual([...new Set(readFileSync(calls, 'utf8').trim().split('\n'))], ['[]']);
+});
+
 test('buildRepo leaves no route to the unseeded merge, the later history or the source', () => {
   const f = fixture();
   const dir = join(f.work, 'round');
