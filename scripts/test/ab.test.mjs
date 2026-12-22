@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,7 +41,7 @@ import {
 import * as abLib from '../ab/ab-lib.mjs';
 import { anonymize, dropFiles, leaks, pathVariants } from '../ab/anonymize.mjs';
 import { blindId, buildPacket, exclusionReason, gradeTemplate } from '../ab/grade.mjs';
-import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, treeExplains, treeHasLine } from '../ab/round.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, saveTranscripts, treeExplains, treeHasLine } from '../ab/round.mjs';
 import * as canaryMod from '../ab/canary.mjs';
 import { analyzeRequests, canaryVerdict, deferralGap, startStub } from '../ab/canary.mjs';
 import { transcriptTokens } from '../ab/results-lib.mjs';
@@ -402,13 +402,31 @@ test('redactSecret (#286) walks past a dir it cannot list, names it, and names a
   for (const f of files) assert.equal(readFileSync(f, 'utf8'), `"${TOKEN_PLACEHOLDER}"\n`, f);
 });
 
-test('redactSecret (#286) stays in the dir: a link to a folder outside it is not walked', () => {
+test('redactSecret (#286) stays in the dir: a link to a folder outside it is not walked, and is named', () => {
   const d = tempDir('ab-redact-link-');
   const outside = join(tempDir('ab-redact-outside-'), 'f.txt');
   writeFileSync(outside, 'TOKEN-123');
   symlinkSync(dirname(outside), join(d, 'link'), 'junction');
-  assert.equal(redactSecret(d, 'TOKEN-123'), 0);
+  assert.throws(() => redactSecret(d, 'TOKEN-123'), (e) => e.message.includes(`${join(d, 'link')} (a link to a folder, not followed)`));
   assert.equal(readFileSync(outside, 'utf8'), 'TOKEN-123');
+});
+
+test('saveTranscripts (#286) copies past a folder and a file it cannot read, and names what the scan missed', () => {
+  const from = tempDir('ab-save-');
+  const to = join(tempDir('ab-saved-'), 'transcripts');
+  const shut = join(from, 'b-shut');
+  for (const f of [['a.jsonl'], ['b-shut', 'x.jsonl'], ['c', 'c.jsonl'], ['c', 'c.txt']]) {
+    mkdirSync(dirname(join(from, ...f)), { recursive: true });
+    writeFileSync(join(from, ...f), f.at(-1));
+  }
+  const all = saveTranscripts(from, to);
+  assert.deepEqual([all.jsonl.split('\n').sort(), all.failed, all.unscanned], [['a.jsonl', 'c.jsonl', 'x.jsonl'], [], []]);
+  rmSync(to, { recursive: true });
+  const some = denying({ dirs: [shut] }, () => saveTranscripts(from, to));
+  assert.deepEqual(some.jsonl.split('\n').sort(), ['a.jsonl', 'c.jsonl']);
+  assert.deepEqual([some.failed, some.unscanned], [[`${shut} (EACCES)`], ['b-shut']]);
+  assert.equal(readFileSync(join(to, 'c', 'c.txt'), 'utf8'), 'c.txt');
+  assert.deepEqual(saveTranscripts(join(from, 'missing'), to), { jsonl: '', failed: [], unscanned: [] });
 });
 
 test('parseClaudeJson reads cost, turns and duration from --output-format json, and flags unreadable output', () => {
@@ -1246,6 +1264,8 @@ test('exclusionReason holds back a run whose scan flagged a reach into the real 
     exclusionReason({ contamination: [{ source: 'transcripts', label: 'workspace', count: 2 }, { source: 'gate-test.log', label: 'config', count: 1 }] }),
     'contaminated: workspace 2x in transcripts, config 1x in gate-test.log',
   );
+  assert.equal(exclusionReason({ contamination: [], unscanned: [] }), null);
+  assert.equal(exclusionReason({ contamination: [], unscanned: ['k/s.jsonl'] }), 'unscanned: k/s.jsonl');
   assert.equal(exclusionReason({ contamination: [{ label: 'workspace', count: 1 }] }), 'contaminated: workspace 1x in transcripts', 'a round-3 result names no source');
 });
 

@@ -12,9 +12,10 @@
 // blind sample: USER_SAMPLE runs (all of them when fewer exist), balanced across arms, picked by the
 // salt and kept across re-runs. Give each fresh grader one slot's packets, never two slots of one run;
 // results.mjs joins the grades and checks their agreement.
-// A run whose contamination scan flagged a reach into the real workspace, config or temp is excluded, not
-// graded. A packet that still carries an identifying pattern after anonymizing is held, not written;
-// the other runs still get theirs. Both lists, with reasons, go in blind-key.json.
+// A run whose contamination scan flagged a reach into the real workspace, config or temp, or couldn't read
+// a transcript, is excluded, not graded. A packet that still carries an identifying pattern after
+// anonymizing is held, not written; the other runs still get theirs. Both lists, with reasons, go in
+// blind-key.json.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -116,10 +117,12 @@ export function gradeTemplate(id, ticketId, boxes) {
 }
 
 /** Why a run is left out of grading, or null. A run that reached the real workspace, config or temp is
- *  evidence for neither arm. A round-3 result's entries name no source; theirs was the transcripts. */
+ *  evidence for neither arm, and one with a transcript the scan couldn't read may have reached them. A
+ *  round-3 result's entries name no source; theirs was the transcripts. */
 export function exclusionReason(result) {
   const found = result.contamination ?? [];
-  return found.length ? `contaminated: ${found.map((x) => `${x.label} ${x.count}x in ${x.source ?? 'transcripts'}`).join(', ')}` : null;
+  if (found.length) return `contaminated: ${found.map((x) => `${x.label} ${x.count}x in ${x.source ?? 'transcripts'}`).join(', ')}`;
+  return result.unscanned?.length ? `unscanned: ${result.unscanned.join(', ')}` : null;
 }
 
 /** Failure-looking lines of a gate log, capped like qa.mjs's console summary. */

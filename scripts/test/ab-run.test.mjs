@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isolatedEnv, spawnHarness, tempDir } from './_spawn.mjs';
 import { barrierEnv, childEnv, roundLayout } from '../ab/ab-lib.mjs';
+import { exclusionReason } from '../ab/grade.mjs';
 import { TOKEN_PLACEHOLDER, prepareRound } from '../ab/round.mjs';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 
@@ -103,13 +104,15 @@ const lines = [
   { type: 'assistant', message: { id: 'msg_m1', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100, output_tokens: 50 } } },
 ];
 writeFileSync(join(cfg, 'projects', 'k', 's.jsonl'), lines.map((l) => JSON.stringify(l)).join('\\n') + '\\n');
-// A session that spawns one subagent: Claude Code writes its transcript under <session>/subagents/.
+// A session that spawns one subagent: Claude Code writes its transcript under <session>/subagents/. A
+// locked one forges the token as its model, which the runner prints (#286).
+const subModel = e.AB_FAKE_LOCKED ? e.CLAUDE_CODE_OAUTH_TOKEN : 'claude-sonnet-5-5';
 if (e.AB_FAKE_SPAWN) {
   mkdirSync(join(cfg, 'projects', 'k', 's', 'subagents'), { recursive: true });
-  const sub = { type: 'assistant', isSidechain: true, agentId: 'a1', message: { id: 'msg_s1', model: 'claude-sonnet-5-5', role: 'assistant', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 10, output_tokens: 20 } } };
+  const sub = { type: 'assistant', isSidechain: true, agentId: 'a1', message: { id: 'msg_s1', model: subModel, role: 'assistant', content: [{ type: 'text', text: 'done' }], usage: { input_tokens: 10, output_tokens: 20 } } };
   writeFileSync(join(cfg, 'projects', 'k', 's', 'subagents', 'agent-a1.jsonl'), JSON.stringify(sub) + '\\n');
 }
-const modelUsage = e.AB_FAKE_SPAWN ? { 'claude-opus-5-5': { costUSD: 0.2 }, 'claude-sonnet-5-5': { costUSD: 0.05 } } : { 'claude-opus-5-5': { costUSD: 0.25 } };
+const modelUsage = e.AB_FAKE_SPAWN ? { 'claude-opus-5-5': { costUSD: 0.2 }, [subModel]: { costUSD: 0.05 } } : { 'claude-opus-5-5': { costUSD: 0.25 } };
 process.stderr.write('env: ' + e.CLAUDE_CODE_OAUTH_TOKEN + '\\n');
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 2, total_cost_usd: 0.25, session_id: 's', result: 'done ' + e.CLAUDE_CODE_OAUTH_TOKEN, modelUsage, subagent_stats: { spawned: e.AB_FAKE_SPAWN ? 1 : 0 } }));
 // Every session leaves a replace ref that shows its own tree in place of the baseline's: the diff the
@@ -128,6 +131,11 @@ if (e.AB_FAKE_LOCKED) {
   if (process.platform === 'linux') symlinkSync('/proc/self/environ', f);
   else { writeFileSync(f, e.CLAUDE_CODE_OAUTH_TOKEN + '\\n'); chmodSync(f, 0o444); }
   writeFileSync(join(cfg, 'projects', 'k', 'n-' + e.CLAUDE_CODE_OAUTH_TOKEN + '.txt'), 'x\\n');
+  // Two transcripts nobody can read: a link to nothing, and a folder closed to all but root.
+  if (process.platform !== 'win32') {
+    symlinkSync(join(e.TEMP, 'gone'), join(cfg, 'projects', 'k', 'gone.jsonl'));
+    mkdirSync(join(cfg, 'projects', 'k', 'shut'), { mode: 0 });
+  }
 }
 `;
 
@@ -682,7 +690,14 @@ test('#279 #286: when token redaction throws mid-walk, every other file is still
     const { r, result } = fx.locked[arm];
     assert.notEqual(r.status, 0, arm);
     // The paid round's result, as the same arm's unlocked round has it.
-    for (const k of ['gates', 'diffStat', 'subagents', 'tokenRedactions']) assert.deepEqual(result?.[k], fx[arm].result[k], `${arm}: ${k}`);
+    for (const k of ['gates', 'diffStat']) assert.deepEqual(result?.[k], fx[arm].result[k], `${arm}: ${k}`);
+    // current's subagent transcript and its copy hold the token too, as the model.
+    const forged = arm === 'current';
+    assert.equal(result.tokenRedactions, fx[arm].result.tokenRedactions + (forged ? 2 : 0), arm);
+    const { models, ...rest } = result.subagents;
+    const { models: plain, ...expected } = fx[arm].result.subagents;
+    assert.deepEqual(rest, expected, arm);
+    assert.deepEqual(models, forged ? [TOKEN_PLACEHOLDER] : plain, arm);
     assert.equal(result.claude.costUsd, 0.25, arm);
     assert.ok(result.contamination.some((x) => x.source === 'tool inputs' && x.label === 'workspace'), arm);
     // Once for the results dir and once for the round's transcripts, though each is walked twice.
@@ -694,6 +709,25 @@ test('#279 #286: when token redaction throws mid-walk, every other file is still
   assert.match(fx.locked.bare.r.stdout, /removed the round dir/);
   const left = readdirSync(join(locked.temp, 'ab'));
   assert.equal(left.length, 1, 'only the --keep round is left');
+  if (process.platform !== 'win32') {
+    // A transcript the scan could not read: recorded and named, and the run is not graded as clean.
+    const shut = join(locked.temp, 'ab', left[0], '.claude', 'projects', 'k', 'shut');
+    const unread = [join('k', 'gone.jsonl')];
+    try {
+      readdirSync(shut); // root can
+    } catch {
+      unread.push(join('k', 'shut'));
+    }
+    for (const arm of ['current', 'bare']) {
+      const { r, result, dir } = fx.locked[arm];
+      assert.deepEqual(result.unscanned.sort(), unread, arm);
+      for (const f of unread) assert.ok(r.stderr.split('\n').some((l) => /could not save/.test(l) && l.includes(f)), `${f} in: ${r.stderr}`);
+      assert.match(exclusionReason({ ...result, contamination: [] }), /^unscanned: .*gone\.jsonl/);
+      const again = spawnHarness(RUN, ['--rescan', dir, '--manifest', join(home, 'm', 'manifest.json'), '--tmp-maps', 'round'], { home, env: { TEMP: locked.temp, TMP: locked.temp, TMPDIR: locked.temp } });
+      assert.match(again.stderr, /lacks .*gone\.jsonl/, arm);
+    }
+    chmodSync(shut, 0o755);
+  }
   assert.ok(fx.locked.current.r.stdout.includes(`Remove-Item -Recurse -Force "${join(locked.temp, 'ab', left[0])}"`));
   // Only the locked file and its transcript copy keep the token.
   const holding = [...filesUnder(locked.out), ...filesUnder(locked.temp)].filter((f) => readFileSync(f, 'latin1').includes(TOKEN));
