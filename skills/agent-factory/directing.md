@@ -6,6 +6,8 @@ Read on demand when directing several tickets at once. `skills/INDEX.md` points 
 
 The one director: you decompose, brief, spawn, ask the user, and own all git. Every other worker is an agent that you or another agent spawned (lanes and names: `SKILL.md`). In-session subagents are the default, because you ask every question once and keep one view of the batch. Questions from any agent bubble up to you, since AskUserQuestion is absent in subagents (#272 probes).
 
+Other directors, Claude or Gemini, reach you only through private `company-ops` (`~/code/company-ops`, protocol in its README): `./inbox.sh join <company>/<repo>-local claude local <session id> "<repos>"` at start, `./inbox.sh check <handle>` at start, at each commit and at least every 30 min, `leave` when you stop, because nothing can wake a local session.
+
 ## Decompose into units, one GitHub issue each
 
 "Unit" in plain text is whatever dispatch owns one ticket (an implementer or a `unit` agent); code-font `unit` is the agent type only. One issue per unit: `## Goal` / `## Done when` (checkboxes) / `## Out of scope`. A unit resumes from its own commit bodies plus the issue's Done-when, never a roster file. Two candidates touching the same file are one unit, serial.
