@@ -111,7 +111,7 @@ export function prepareRound(plan, { workspace }) {
 
 /** Where Git Bash mounts /tmp in a session run under `env`: the bash.exe beside git (the one claude
  *  finds), spawned straight from node as claude spawns it, answers `cygpath -w /tmp`. msys follows the
- *  TEMP it is given, except under a Git Bash parent, where /tmp stays the real temp (#290). → {mapsTo:
+ *  TEMP it is given, except under a Git Bash that already mounted /tmp at the real temp (#290). → {mapsTo:
  *  'round' | 'real' | 'other', path, error}, mapsTo and path null with the reason in `error` when there
  *  is no answer (no Git Bash: any POSIX host). */
 export function probeTmpMapping(env, { roundTmp, realTemp, spawn = spawnSync }) {
@@ -138,8 +138,8 @@ export function probeTmpMapping(env, { roundTmp, realTemp, spawn = spawnSync }) 
 
 /** The mapping the scan goes by, from the probes `before` the session and `after` the gates. Every Git Bash
  *  of the user may share one mount table, so one opened mid-round could move /tmp: it is the round's only
- *  when both probes say so, else the answer that differs. */
-export const heldTmpMapping = (before, after) => (before.mapsTo === 'round' ? after : before);
+ *  when both probes say so, else the answer that differs. `probes` keeps both answers. */
+export const heldTmpMapping = (before, after) => ({ ...(before.mapsTo === 'round' ? after : before), probes: [before.mapsTo, after.mapsTo] });
 
 /** The round dir after the round: kept (`keep`) with a PowerShell line to remove it, else removed. */
 export async function releaseRound(root, keep) {
