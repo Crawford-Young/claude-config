@@ -52,8 +52,8 @@ It takes about 7 s with all 15 repos attached and never fails the session: each 
 |---|---|---|
 | Worktree per branch under `~/code/.worktrees/`; main checkouts never leave `main` | The container is the worktree; the session works on its assigned `claude/...` branch | One container per session, nothing shared |
 | `land.mjs` lane for claude-config (live junction surface) | Plain branch, PR, merge; edits go live in sessions started after the merge | No live surface to protect |
-| Push, PR create and PR merge each need approval (bash-guard) | Branch push is free. A routine PR merges on green gates, green CI and a reviewer pass; a held-class PR waits for the user (user ruling 2026-12-02, `cloud-company.md`) | Unpushed work dies with the container; the user reads only what needs them |
-| Hands-on UI QA on localhost, before push | A design-class PR is held with its Vercel preview URL; the user QAs there before merge | The user can't reach the container's localhost |
+| Push, PR create and PR merge each need approval (bash-guard) | Branch push is free. Every PR merges on green gates, green CI and a reviewer pass (owner ruling 2026-12-22, `cloud-company.md`) | Unpushed work dies with the container; directors run the work end to end |
+| Hands-on UI QA on localhost, before push | The director drives the change in a browser before merge; the Vercel preview URL is there when the user wants to look | The user can't reach the container's localhost |
 | `gh pr`, `gh issue`, `gh search`, `gh project` | `gh api` REST only | Cloud GitHub proxy refuses GraphQL and porcelain |
 | One director, agents spawn agents (depth 5) | One company director, one repo-director session per repo, in-session workers under each (`skills/agent-factory/cloud-company.md`). Subagent depth is 1; session nesting limit is 8 | Platform limit; user ruling 2026-12-02 |
 | Continuation = pasted prompt into a fresh window | Same prompt, as the first message of a new cloud session | Unchanged in substance |
@@ -111,7 +111,7 @@ Only `context-gauge`, `subagent-budget` and `cloud-stop-guard` run in cloud. The
 
 ## 7. Decisions
 
-1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02. Push is free, routine PRs merge unasked, held classes (design, data model, new dependency or public API, auth/payments/secrets, beyond Done-when) wait for the user. Open under it: are the three classes past design and data model the right list.
+1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02 and 2026-12-22. Push is free and every PR merges unasked; the classes that used to wait for the user get an opus first review instead.
 3. **Hooks.** `context-gauge`, `subagent-budget` and `cloud-stop-guard` are ported (section 6). Port `bash-guard` (cloud mode) next, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
 4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
 5. **Claude usage card.** Retire it, or keep it and accept zeros.

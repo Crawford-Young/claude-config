@@ -534,7 +534,7 @@
    "id": "model:opus",
    "kind": "model",
    "label": "opus",
-   "summary": "Session default; held-class reviews; integration and high-stakes implementation."
+   "summary": "Session default; high-risk reviews; integration and high-stakes implementation."
   },
   {
    "id": "model:sonnet",
