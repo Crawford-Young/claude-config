@@ -295,12 +295,13 @@ export const tokenHow = (command) =>
 export const tokenHelp = (command) => `a live round needs CLAUDE_CODE_OAUTH_TOKEN. ${tokenHow(command)}`;
 
 /** The child env for the gates: `env` without the launching session's CLAUDE* identity (the config
- *  dir stays), the OAuth token, or any GitHub token, plus `extra`. Only claude gets the token. */
+ *  dir stays), the OAuth token, any GitHub token, or any git config (GIT_CONFIG_COUNT and its
+ *  KEY_n/VALUE_n pairs included), plus `extra`. Only claude gets the token. */
 export function childEnv(env, extra = {}) {
   const out = {};
   for (const [k, v] of Object.entries(env)) {
     if (/^CLAUDE/i.test(k) && !KEEP.has(k)) continue;
-    if (GITHUB_TOKENS.has(k.toUpperCase())) continue;
+    if (GITHUB_TOKENS.has(k.toUpperCase()) || /^GIT_CONFIG/i.test(k)) continue;
     out[k] = v;
   }
   return { ...out, ...extra };

@@ -134,7 +134,8 @@ async function main() {
 /** One round. Once its dir is claimed, whatever path the round takes (a capture that throws
  *  included), the token is redacted from the results dir and the round's transcripts, and then the
  *  round dir is removed, or under --keep named for removal. A redaction that throws doesn't stop the
- *  other or the release; the round then fails with every error. */
+ *  other, the release or result.json; the round then fails with every error, the token redacted there too
+ *  (a file name can hold it). */
 async function runRound(p, cmd, { workspace, keep, timeoutMs }) {
   const l = p.layout;
   if (existsSync(join(p.resultsDir, 'result.json'))) throw new Error(`${p.resultsDir} already holds a result; move it aside to re-run this round`);
@@ -149,15 +150,16 @@ async function runRound(p, cmd, { workspace, keep, timeoutMs }) {
       errors.push(e.message);
     }
   };
-  await attempt(() => playRound(p, cmd, { workspace, timeoutMs, token }));
+  await attempt(() => playRound(p, cmd, { workspace, timeoutMs, token, errors }));
   await attempt(() => redactSecret(p.resultsDir, token));
   await attempt(() => redactSecret(join(l.config, 'projects'), token));
   await releaseRound(l.root, keep);
-  if (errors.length) throw new Error([...new Set(errors)].join('\n'));
+  if (errors.length) throw new Error(redactText([...new Set(errors)].join('\n'), token)[0]);
 }
 
-/** Build the round, run the session, capture it and write result.json. */
-async function playRound(p, cmd, { workspace, timeoutMs, token }) {
+/** Build the round, run the session, capture it and write result.json. A redaction that fails goes into
+ *  `errors`, so the paid round keeps its result. */
+async function playRound(p, cmd, { workspace, timeoutMs, token, errors }) {
   const l = p.layout;
   const { env, prompt, overlay } = prepareRound(p, { workspace });
   writeFileSync(join(p.resultsDir, 'prompt.md'), prompt);
@@ -182,7 +184,15 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
   const { claude, diffStat, gates, tmpMapping, contamination, contaminationExplained, subagents } = capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp });
   // The token is redacted from every file in the results dir and the round's transcripts (runRound
   // does it again whatever happens), and from result.json before it is written.
-  let tokenRedactions = redactSecret(p.resultsDir, token) + redactSecret(join(l.config, 'projects'), token);
+  let tokenRedactions = 0;
+  for (const dir of [p.resultsDir, join(l.config, 'projects')]) {
+    try {
+      tokenRedactions += redactSecret(dir, token);
+    } catch (e) {
+      errors.push(e.message);
+      tokenRedactions += e.redacted;
+    }
+  }
   const result = {
     ticket: p.ticket.id,
     arm: p.arm,
@@ -216,7 +226,7 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
   for (const n of subagents.notes) log(`note: ${n}`);
   if (contamination.length) log(`WARNING: the run reached the real ${reaches(contamination)}; grade.mjs excludes it. See ${join(p.resultsDir, 'result.json')}`);
   if (contaminationExplained.length) log(`note: ${contaminationExplained.reduce((n, x) => n + x.count, 0)} real-path mention(s) in what the round served are explained, not flagged (the round's own files spell them, or bare /tmp)`);
-  if (tokenRedactions) log(`WARNING: the session wrote its OAuth token into ${tokenRedactions} file(s); each copy is redacted as ${TOKEN_PLACEHOLDER}`);
+  if (tokenRedactions) log(`WARNING: the session wrote its OAuth token out; redacted as ${TOKEN_PLACEHOLDER} in ${tokenRedactions} file(s)`);
   if (!claude.ok) log(`WARNING: claude's output was not a result (exit ${c.status}${c.timedOut ? ', timed out' : ''}); see ${join(p.resultsDir, 'claude.stderr.log')}`);
   log(`results: ${p.resultsDir}`);
 }
@@ -229,9 +239,10 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp }) {
   const claude = { ...parseClaudeJson(c.stdout), exit: c.status, timedOut: c.timedOut };
 
   // The diff against the baseline through a scratch index: commits, staged, unstaged and untracked
-  // (not ignored) files alike, and the checkout's own index stays as the session left it.
+  // (not ignored) files alike, and the checkout's own index stays as the session left it. Without the
+  // session's replace refs, which could show the baseline as its own tree and empty the diff (#286).
   const index = join(p.resultsDir, 'scratch.index');
-  const genv = { ...process.env, GIT_INDEX_FILE: index };
+  const genv = { ...process.env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: '1' };
   must(['git', '-C', l.checkout, 'add', '-A'], { env: genv });
   writeFileSync(join(p.resultsDir, 'diff.patch'), must(['git', '-C', l.checkout, 'diff', '--cached', '--binary', baseline.tree], { env: genv }));
   const numstat = must(['git', '-C', l.checkout, 'diff', '--cached', '--numstat', baseline.tree], { env: genv });

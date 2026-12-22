@@ -34,7 +34,7 @@ function git(cwd, ...args) {
 
 const FAKE = `
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 const sh = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8' }); return { rc: r.status, out: (r.stdout || '') + (r.stderr || '') }; };
 const cwd = process.cwd();
@@ -112,10 +112,23 @@ if (e.AB_FAKE_SPAWN) {
 const modelUsage = e.AB_FAKE_SPAWN ? { 'claude-opus-5-5': { costUSD: 0.2 }, 'claude-sonnet-5-5': { costUSD: 0.05 } } : { 'claude-opus-5-5': { costUSD: 0.25 } };
 process.stderr.write('env: ' + e.CLAUDE_CODE_OAUTH_TOKEN + '\\n');
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, duration_ms: 5, num_turns: 2, total_cost_usd: 0.25, session_id: 's', result: 'done ' + e.CLAUDE_CODE_OAUTH_TOKEN, modelUsage, subagent_stats: { spawned: e.AB_FAKE_SPAWN ? 1 : 0 } }));
-// A session that wrecks its checkout: the runner's capture throws right after claude.stderr.log.
-if (e.AB_FAKE_WRECK) { rmSync('.git', { recursive: true, force: true }); writeFileSync('.git', 'gitdir: missing\\n'); }
-// A session that leaves its token in a file the runner can't write: every redaction walk throws at it.
-if (e.AB_FAKE_LOCKED) { const f = join(cfg, 'projects', 'k', 'locked.txt'); writeFileSync(f, e.CLAUDE_CODE_OAUTH_TOKEN + '\\n'); chmodSync(f, 0o444); }
+// Every session leaves a replace ref that shows its own tree in place of the baseline's: the diff the
+// runner captures must not go through it (#286).
+const own = { ...process.env, GIT_INDEX_FILE: join(e.TEMP, 'own.index') };
+spawnSync('git', ['add', '-A'], { env: own });
+sh('git', ['replace', 'HEAD^{tree}', spawnSync('git', ['write-tree'], { env: own, encoding: 'utf8' }).stdout.trim()]);
+// A session that wrecks its checkout: the runner's capture throws right after claude.stderr.log, at a
+// repo with no commit, whose name (the token) git prints.
+if (e.AB_FAKE_WRECK) sh('git', ['init', '--quiet', e.CLAUDE_CODE_OAUTH_TOKEN]);
+// A session that leaves its token in a file the runner can't write, and in a file's name: every
+// redaction walk throws at both. Root writes past a file mode, so on Linux the file is a link to the
+// reader's own env, which holds the token in the runner and takes no write from anyone.
+if (e.AB_FAKE_LOCKED) {
+  const f = join(cfg, 'projects', 'k', 'locked.txt');
+  if (process.platform === 'linux') symlinkSync('/proc/self/environ', f);
+  else { writeFileSync(f, e.CLAUDE_CODE_OAUTH_TOKEN + '\\n'); chmodSync(f, 0o444); }
+  writeFileSync(join(cfg, 'projects', 'k', 'n-' + e.CLAUDE_CODE_OAUTH_TOKEN + '.txt'), 'x\\n');
+}
 `;
 
 const code = join(home, 'code');
@@ -124,8 +137,6 @@ const realTemp = join(home, 't');
 const wreck = { temp: join(home, 'tw'), out: join(home, 'out-wreck') };
 /** The same for the rounds whose token redaction throws (#279). */
 const locked = { temp: join(home, 'tl'), out: join(home, 'out-locked') };
-// chmod 0o444 is the read-only attribute on Windows and a mode root ignores on POSIX.
-const asRoot = process.getuid?.() === 0;
 const fx = {};
 const TOKEN = `sk-ant-oat01-AB-FAKE-${randomBytes(6).toString('hex')}`;
 const LEAKS = {
@@ -146,8 +157,8 @@ const UNIT_DEFS = { 'unit.md': UNIT_MD.replace(/\n/g, '\r\n'), 'tester.md': '---
 const missing = { temp: join(home, 'tm'), out: join(home, 'out-missing') };
 /** #494: the same for the pair round whose live unit.md the patch no longer applies to. */
 const drifted = { temp: join(home, 'td2'), out: join(home, 'out-drifted') };
-/** Every file under `dir`, recursively. */
-const filesUnder = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f).isFile()) : []);
+/** Every file under `dir`, recursively (not a link into a finished process, as a copied locked.txt is). */
+const filesUnder = (dir) => (existsSync(dir) ? readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f, { throwIfNoEntry: false })?.isFile()) : []);
 
 before(() => {
   // The harness repo: the ticket's parent (which is also the harness the current arm runs), then the fix on main.
@@ -234,7 +245,7 @@ before(() => {
   fx.wreck = {};
   for (const arm of ['current', 'bare']) fx.wreck[arm] = runArm(arm, { temp: wreck.temp, out: wreck.out, wrecks: true });
   fx.locked = {};
-  if (!asRoot) for (const arm of ['current', 'bare']) fx.locked[arm] = runArm(arm, { temp: locked.temp, out: locked.out, locks: true });
+  for (const arm of ['current', 'bare']) fx.locked[arm] = runArm(arm, { temp: locked.temp, out: locked.out, locks: true });
   // #385: a unit round whose overlay source is gone fails before claude starts.
   fx.blobs = Object.fromEntries(Object.keys(UNIT_DEFS).map((f) => [f, git(cc, 'hash-object', '--no-filters', '--', `agents/${f}`)]));
   rmSync(join(cc, 'agents', 'tester.md'));
@@ -654,8 +665,7 @@ test('Major C (round 6): when capture throws after claude.stderr.log, no token i
   for (const arm of ['current', 'bare']) {
     const { r } = fx.wreck[arm];
     assert.notEqual(r.status, 0, arm);
-    // git 2.56 reports a broken worktree gitfile as "gitfile does not point to a valid repository"; older git says "not a git repository".
-    assert.match(r.stderr, /not a git repository|gitfile does not point to a valid repository/, `${arm}: the capture failure is reported`);
+    assert.match(r.stderr, /does not have a commit checked out/, `${arm}: the capture failure is reported`);
     assert.ok(existsSync(join(fx.wreck[arm].dir, 'claude.stderr.log')), `${arm}: capture got past claude.stderr.log`);
     assert.ok(!`${r.stdout}${r.stderr}`.includes(TOKEN), `${arm}: token in the runner output`);
   }
@@ -667,11 +677,18 @@ test('Major C (round 6): when capture throws after claude.stderr.log, no token i
   assert.ok(existsSync(join(wreck.temp, 'ab', left[0], '.claude', 'projects', 'k', 's.jsonl')), 'the kept transcript is there, redacted');
 });
 
-test('#279: when token redaction throws mid-walk, every other file is still redacted, the round is still removed or, under --keep, named for removal, and the run fails naming the file', { skip: asRoot && 'root writes a read-only file' }, () => {
+test('#279 #286: when token redaction throws mid-walk, every other file is still redacted, result.json is still written, the round is still removed or, under --keep, named for removal, and the run fails naming the file', () => {
   for (const arm of ['current', 'bare']) {
-    const { r } = fx.locked[arm];
+    const { r, result } = fx.locked[arm];
     assert.notEqual(r.status, 0, arm);
-    assert.match(r.stderr, /could not redact the token from 1 file\(s\) under .*locked\.txt/, arm);
+    // The paid round's result, as the same arm's unlocked round has it.
+    for (const k of ['gates', 'diffStat', 'subagents', 'tokenRedactions']) assert.deepEqual(result?.[k], fx[arm].result[k], `${arm}: ${k}`);
+    assert.equal(result.claude.costUsd, 0.25, arm);
+    assert.ok(result.contamination.some((x) => x.source === 'tool inputs' && x.label === 'workspace'), arm);
+    // Once for the results dir and once for the round's transcripts, though each is walked twice.
+    const named = r.stderr.split('\n').filter((l) => /could not redact the token/.test(l));
+    assert.equal(named.length, 2, r.stderr);
+    for (const l of named) assert.ok(l.includes('locked.txt') && l.includes(`n-${TOKEN_PLACEHOLDER}.txt`), l);
     assert.ok(!`${r.stdout}${r.stderr}`.includes(TOKEN), `${arm}: token in the runner output`);
   }
   assert.match(fx.locked.bare.r.stdout, /removed the round dir/);
@@ -680,7 +697,7 @@ test('#279: when token redaction throws mid-walk, every other file is still reda
   assert.ok(fx.locked.current.r.stdout.includes(`Remove-Item -Recurse -Force "${join(locked.temp, 'ab', left[0])}"`));
   // Only the locked file and its transcript copy keep the token.
   const holding = [...filesUnder(locked.out), ...filesUnder(locked.temp)].filter((f) => readFileSync(f, 'latin1').includes(TOKEN));
-  assert.ok(holding.length > 0 && holding.every((f) => f.endsWith('locked.txt')), holding.join(', '));
+  assert.ok(holding.every((f) => f.endsWith('locked.txt')), holding.join(', '));
   for (const f of holding) chmodSync(f, 0o644);
 });
 

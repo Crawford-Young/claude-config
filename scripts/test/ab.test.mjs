@@ -4,7 +4,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isolatedEnv, spawnHarness, tempDir } from './_spawn.mjs';
@@ -40,7 +41,7 @@ import {
 import * as abLib from '../ab/ab-lib.mjs';
 import { anonymize, dropFiles, leaks, pathVariants } from '../ab/anonymize.mjs';
 import { blindId, buildPacket, exclusionReason, gradeTemplate } from '../ab/grade.mjs';
-import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, treeHasLine } from '../ab/round.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, treeExplains, treeHasLine } from '../ab/round.mjs';
 import * as canaryMod from '../ab/canary.mjs';
 import { analyzeRequests, canaryVerdict, deferralGap, startStub } from '../ab/canary.mjs';
 import { transcriptTokens } from '../ab/results-lib.mjs';
@@ -243,6 +244,14 @@ test('barrierEnv points home, temp, config, gh and git at the round, and sets no
   assert.deepEqual(Object.keys(e).filter((k) => /CARGO|RUSTUP|BUN/.test(k)), []);
 });
 
+test('childEnv (#286) drops every GIT_CONFIG* var it inherits, so the barrier names all the git config a round reads', () => {
+  const l = roundLayout(ticket(), 'r1d', WHERE);
+  const inherited = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'credential.interactive', GIT_CONFIG_VALUE_0: 'false', GIT_CONFIG_PARAMETERS: "'core.x=1'", GIT_CONFIG_SYSTEM: '/etc/gitconfig', GIT_CONFIG_GLOBAL: '/home/u/.gitconfig' };
+  const env = childEnv({ PATH: 'p', ...inherited }, barrierEnv(l));
+  assert.deepEqual(Object.fromEntries(Object.entries(env).filter(([k]) => /^GIT_CONFIG/i.test(k))), { GIT_CONFIG_GLOBAL: l.gitconfig, GIT_CONFIG_NOSYSTEM: '1' });
+  assert.equal(env.PATH, 'p');
+});
+
 test('gitconfigEntries reads `git config --list -z`, drops every credential key, blocks every network transport and keeps file', () => {
   assert.deepEqual(gitconfigEntries('core.autocrlf\ntrue\0credential.helper\nmanager\0credential.https://github.com.helper\n!gh auth git-credential\0filter.lfs.smudge\ngit-lfs smudge -- %f\0'), [
     ['core.autocrlf', 'true'],
@@ -340,10 +349,30 @@ test('redactSecret replaces a secret in every file under a dir, binary-safe, and
   assert.equal(redactSecret(join(d, 'missing'), 'TOKEN-123'), 0);
 });
 
-// chmod 0o444 is the read-only attribute on Windows and a mode root ignores on POSIX.
-const asRoot = process.getuid?.() === 0;
+/** Run `fn` with EACCES on a write to any of `files` and on a listing of any of `dirs`. File modes can't
+ *  stand in: root ignores them, and on Windows they don't close a directory. */
+function denying({ files = [], dirs = [] }, fn) {
+  const fs = createRequire(import.meta.url)('node:fs');
+  const { writeFileSync: write, readdirSync: list } = fs;
+  const refuse = (path) => {
+    throw Object.assign(new Error(`EACCES: permission denied, '${path}'`), { code: 'EACCES' });
+  };
+  fs.writeFileSync = (f, ...rest) => (files.includes(f) ? refuse(f) : write(f, ...rest));
+  // As node's does, a recursive listing throws at a dir it can't open and returns nothing.
+  fs.readdirSync = (d, opts) => {
+    const shut = dirs.find((x) => x === d || (opts?.recursive && x.startsWith(d)));
+    return shut ? refuse(shut) : list(d, opts);
+  };
+  syncBuiltinESMExports();
+  try {
+    return fn();
+  } finally {
+    Object.assign(fs, { writeFileSync: write, readdirSync: list });
+    syncBuiltinESMExports();
+  }
+}
 
-test('redactSecret (#279) walks past each file it cannot write, redacts the rest, then throws naming those files', { skip: asRoot && 'root writes a read-only file' }, () => {
+test('redactSecret (#279) walks past each file it cannot write, redacts the rest, then throws naming those files', () => {
   const d = tempDir('ab-redact-locked-');
   mkdirSync(join(d, 'sub'));
   // A locked file and an open one in each of two dirs: whatever order the walk takes, it meets a locked
@@ -351,10 +380,35 @@ test('redactSecret (#279) walks past each file it cannot write, redacts the rest
   const locked = [join(d, 'locked.txt'), join(d, 'sub', 'locked.txt')];
   const open = [join(d, 'open.txt'), join(d, 'sub', 's.jsonl')];
   for (const f of [...locked, ...open]) writeFileSync(f, '"TOKEN-123"\n');
-  for (const f of locked) chmodSync(f, 0o444);
-  assert.throws(() => redactSecret(d, 'TOKEN-123'), (e) => /could not redact the token from 2 file/.test(e.message) && locked.every((f) => e.message.includes(f)) && !e.message.includes('TOKEN-123'));
+  assert.throws(() => denying({ files: locked }, () => redactSecret(d, 'TOKEN-123')), (e) => /could not redact the token from 2 file/.test(e.message) && locked.every((f) => e.message.includes(f)) && !e.message.includes('TOKEN-123'));
   for (const f of open) assert.equal(readFileSync(f, 'utf8'), `"${TOKEN_PLACEHOLDER}"\n`, f);
-  for (const f of locked) chmodSync(f, 0o644);
+});
+
+test('redactSecret (#286) walks past a dir it cannot list, names it, and names a path that holds the secret without printing it', () => {
+  const d = tempDir('ab-redact-shut-');
+  const shut = join(d, 'b-shut');
+  const files = [join(d, 'a.txt'), join(d, 'c', 'c.txt'), join(d, 'n-TOKEN-123.txt'), join(d, 'z-TOKEN-123', 'z.txt')];
+  for (const sub of ['b-shut', 'c', 'z-TOKEN-123']) mkdirSync(join(d, sub));
+  for (const f of files) writeFileSync(f, '"TOKEN-123"\n');
+  assert.throws(
+    () => denying({ dirs: [shut] }, () => redactSecret(d, 'TOKEN-123')),
+    (e) => {
+      for (const p of [`${shut} (EACCES)`, join(d, `n-${TOKEN_PLACEHOLDER}.txt`), join(d, `z-${TOKEN_PLACEHOLDER}`)]) assert.ok(e.message.includes(p), `${p} in: ${e.message}`);
+      assert.ok(!e.message.includes('TOKEN-123'), e.message);
+      assert.equal(e.redacted, files.length, 'the count of what it did redact');
+      return true;
+    },
+  );
+  for (const f of files) assert.equal(readFileSync(f, 'utf8'), `"${TOKEN_PLACEHOLDER}"\n`, f);
+});
+
+test('redactSecret (#286) stays in the dir: a link to a folder outside it is not walked', () => {
+  const d = tempDir('ab-redact-link-');
+  const outside = join(tempDir('ab-redact-outside-'), 'f.txt');
+  writeFileSync(outside, 'TOKEN-123');
+  symlinkSync(dirname(outside), join(d, 'link'), 'junction');
+  assert.equal(redactSecret(d, 'TOKEN-123'), 0);
+  assert.equal(readFileSync(outside, 'utf8'), 'TOKEN-123');
 });
 
 test('parseClaudeJson reads cost, turns and duration from --output-format json, and flags unreadable output', () => {
@@ -580,6 +634,31 @@ test('treeHasLine (#279) answers whether a line is a whole line of a tree at its
   const has = treeHasLine([{ repo, sha }]);
   for (const l of ['  "args": ["C:/Users/u/code/x.mjs"]', '-starts with a dash', '# memory by path: C:\\Users\\u\\code']) assert.equal(has(l), true, l);
   for (const l of ['"args": ["C:/Users/u/code/x.mjs"]', 'C:/Users/u/code/x.mjs', '# memory by path: C:\\Users\\u', 'later C:/Users/u/code/y', 'a\0b']) assert.equal(has(l), false, JSON.stringify(l));
+});
+
+test("treeHasLine and treeExplains (#286) read the commit itself, whatever the checkout's replace refs and grep.* config say", () => {
+  const repo = tempDir('ab-treecfg-');
+  const g = (...args) => {
+    const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8', env: isolatedEnv(repo) });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const commit = (text) => {
+    writeFileSync(join(repo, 'f.md'), text);
+    g('add', '-A');
+    g('commit', '--quiet', '-m', 'c');
+    return g('rev-parse', 'HEAD');
+  };
+  g('init', '--quiet');
+  const sha = commit('cat (C:/code) x+\n');
+  const forged = commit('forged C:/live\n');
+  const asks = () => [treeHasLine([{ repo, sha }]), treeExplains([{ repo, sha }])].map((has) => [has('cat (C:/code) x+'), has('forged C:/live')]);
+  const honest = [[true, false], [true, false]];
+  assert.deepEqual(asks(), honest, 'control');
+  for (const [k, v] of [['lineNumber', 'true'], ['column', 'true'], ['patternType', 'perl'], ['extendedRegexp', 'true'], ['fullName', 'true']]) g('config', `grep.${k}`, v);
+  assert.deepEqual(asks(), honest, 'grep.* config');
+  g('replace', sha, forged);
+  assert.deepEqual(asks(), honest, 'a replace ref on the commit');
 });
 
 test('scanContamination: each probe-m2 reach into the live repo flags, though the round tree spells its path (round-5 review, Major A)', () => {
