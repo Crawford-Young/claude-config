@@ -418,7 +418,7 @@ window is not required — with none, the absolute bands stand. Resolution order
 `CLAUDE_CTX_WINDOW`, then `contextGaugeWindow` in `settings.json`, then
 `context_window.context_window_size` in the hook payload (Claude Code 2.1.345+;
 sent to tool, permission and Stop hooks, not UserPromptSubmit, so a band fired from it
-records the window in the session's state file and UserPromptSubmit reads that), then the
+records the window in the session's state file, later tool calls keep it current, and UserPromptSubmit reads it), then the
 newest `context_window_size` in `~/.claude/usage-history/<YYYY-MM>.jsonl`
 (written by `statusline/statusline.mjs`; honours `CLAUDE_USAGE_HISTORY_DIR`).
 Resolving the history source reads a 128 KB tail, so it is consulted lazily:

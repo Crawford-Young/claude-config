@@ -397,6 +397,16 @@ test('a band floored by the payload window holds on UserPromptSubmit, whose payl
   assert.match(post(130_000), /nudge/);
 });
 
+test('a model switch updates the recorded window even when no band fires (#526)', () => {
+  const home = sharedHome();
+  const post = (n, w) => runPost(line(usage(0, n)), { home }, payloadWindow(w)).stdout.trim();
+  assert.match(post(160_000, 200_000), /warn/);
+  assert.equal(post(190_000, 1_000_000), '');
+  assert.equal(runHook('go on', line(usage(0, 190_000)), { home }).code, 0, 'a 1M window does not block at 190k');
+  assert.match(post(190_000, 200_000), /188k/);
+  assert.equal(runHook('go on', line(usage(0, 190_000)), { home }).code, 2, 'and back: 200k blocks at 188k');
+});
+
 test('a tool-call payload without hook_event_name is treated as PostToolUse, never blocked', () => {
   const r = spawnGauge({ tool_name: 'Bash' }, line(usage(0, 260_000)), { window: null });
   assert.equal(r.code, 0);

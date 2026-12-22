@@ -236,6 +236,18 @@ function claimBand(sid, band, tokens, window) {
   return claimed === true;
 }
 
+/** Keep a fired band's recorded window current: a model switch changes it without firing a band,
+ *  and UserPromptSubmit would then block on the old one. A held claim retries on the next call. */
+function refreshWindow(sid, window) {
+  const stale = (s) => s?.fired && s.window !== window;
+  if (!window || !stale(readState(sid))) return;
+  withClaim(stateFile(sid), () => {
+    const state = readState(sid);
+    if (stale(state)) writeState(sid, { ...state, window });
+    return true;
+  });
+}
+
 /** UserPromptSubmit's block record (plus `extra`, e.g. the CONTEXT OK bypass), re-read and
  *  written under the claim so an in-flight claimBand can't overwrite it with a stale spread
  *  and lose the bypass. It is written anyway when the claim is held: the block is never gated. */
@@ -332,7 +344,7 @@ export function main(payload) {
   // only once tokens reach a band line. Assumption: a window known only from
   // history and under ~160k is not floored until 150k (CLAUDE_CTX_WINDOW,
   // settings, the payload and a window recorded from it floor at any token count).
-  let window = contextWindow({ payload, skipHistory: true }) ?? positive(readState(sid).window);
+  let window = contextWindow({ payload, skipHistory: true }) ?? positive(readState(sid)?.window);
   let t = thresholds(window);
   let band = classify(tokens, t);
   if (band !== 'ok' && window == null) {
@@ -354,6 +366,7 @@ export function main(payload) {
     return;
   }
 
+  refreshWindow(sid, payloadWindow(payload));
   const state = readState(sid);
 
   if (band === 'block') {
