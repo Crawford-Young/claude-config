@@ -94,7 +94,7 @@ Only `context-gauge`, `subagent-budget` and `cloud-stop-guard` run in cloud. The
 
 | Hook | Cloud fate |
 |---|---|
-| `bash-guard` | Needs a cloud mode: branch push free, PR create and merge recognised as `gh api .../pulls` and `.../merge` writes, approval read from a cloud transcript (record shape unverified). `git add -A` and `.env` rules port as they are |
+| `bash-guard` | Not ported: its push, PR and merge approvals don't apply in cloud (owner ruling 2026-12-22). The `git add -A` and `.env` rules could port as they are |
 | `context-gauge`, `subagent-budget` | Ported (#473). `setup-cloud.sh` step 5 runs `scripts/cloud-hooks.mjs` per checkout, which merges both hooks and the cloud bands into `<repo>/.claude/settings.json`: untracked, it is listed in `.git/info/exclude`; tracked (metroduel), it is merged in the working copy and marked skip-worktree (#475). Single-repo sessions only. The context cap in cloud is auto-compact; these hooks only inform, and multi-repo sessions and project threads read no hooks, so they get no notes |
 | `cloud-stop-guard` | Cloud-only (#494). Blocks a turn's end once when a `claude/*` branch has uncommitted tracked changes, untracked files (ignored ones excluded) or commits on no remote; allows on `stop_hook_active` or a subagent payload, fails open. Wired by the same `scripts/cloud-hooks.mjs` pass |
 | `agent-model-guard`, `fable-clearance-grant`, `pre/post-model-switch` | The model is picked in the app per session; the `FABLE OK` gate has no switch event to hook (decision 3) |
@@ -112,7 +112,7 @@ Only `context-gauge`, `subagent-budget` and `cloud-stop-guard` run in cloud. The
 ## 7. Decisions
 
 1. ~~Push policy~~ and 2. ~~UI QA order~~: ruled 2026-12-02 and 2026-12-22. Push is free and every PR merges unasked; the classes that used to wait for the user get an opus first review instead.
-3. **Hooks.** `context-gauge`, `subagent-budget` and `cloud-stop-guard` are ported (section 6). Port `bash-guard` (cloud mode) next, or run on prose alone. And whether Fable needs a gate when the model is chosen per session in the app.
+3. **Hooks.** `context-gauge`, `subagent-budget` and `cloud-stop-guard` are ported (section 6). `bash-guard` is not (section 6). Open: whether Fable needs a gate when the model is chosen per session in the app.
 4. **strate and edge-deck.** Re-point at cloud sessions, keep a terminal lane just to feed them, or pause.
 5. **Claude usage card.** Retire it, or keep it and accept zeros.
 6. **Live-data work.** How a cloud session reaches Neon or Atlas: a per-session Neon branch via an API key saved as a network secret, or that work stays on the machine.
