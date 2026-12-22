@@ -15,10 +15,10 @@
 //   .config/gh, .gitconfig      gh with no login; git with no credential helper and no transport
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { log } from '../lib.mjs';
 import { PAIR_PATCH_FILE, RUN_COMMAND, applyPatch, ancestorClaudeMds, barrierEnv, checkoutSteps, childEnv, gitconfigEntries, promptFrom, pruneClaudeJson, samePath, tokenHelp, transformSettings, usesHarness } from './ab-lib.mjs';
 
@@ -157,6 +157,10 @@ export async function releaseRound(root, keep) {
   }
 }
 
+/** git args for a literal search of a commit in a checkout the session could write: its replace refs and
+ *  grep.* config are left out (lineNumber and column are the keys that change a -F -h result). */
+const GREP = ['--no-replace-objects', '-c', 'grep.lineNumber=false', '-c', 'grep.column=false', 'grep', '-F'];
+
 /** A predicate: does any of `trees` ([{repo, sha}]) hold the literal string anywhere (a substring of
  *  some line), at that commit? The scan asks it only of what the round served, never of what the
  *  session wrote: a tool result showing a round file that spells a real path reaches nothing, but a
@@ -164,7 +168,7 @@ export async function releaseRound(root, keep) {
 export function treeExplains(trees) {
   const seen = new Map();
   return (s) => {
-    if (!seen.has(s)) seen.set(s, trees.some(({ repo, sha }) => spawnSync('git', ['-C', repo, 'grep', '-q', '-F', '-e', s, sha, '--']).status === 0));
+    if (!seen.has(s)) seen.set(s, trees.some(({ repo, sha }) => spawnSync('git', ['-C', repo, ...GREP, '-q', '-e', s, sha, '--']).status === 0));
     return seen.get(s);
   };
 }
@@ -178,7 +182,7 @@ export function treeExplains(trees) {
 export function treeHasLine(trees) {
   const seen = new Map();
   const holds = ({ repo, sha }, line) => {
-    const r = spawnSync('git', ['-C', repo, 'grep', '-F', '-h', '--no-color', '-e', line, sha, '--'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync('git', ['-C', repo, ...GREP, '-h', '--no-color', '-e', line, sha, '--'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     return r.status === 0 && r.stdout.split('\n').some((l) => l === line || l === `${line}\r`);
   };
   return (line) => {
@@ -230,26 +234,31 @@ export const redactText = (text, secret) => (secret && text.includes(secret) ? [
 
 /** Replace `secret` with TOKEN_PLACEHOLDER in every file under `dir` (bytes kept as they are
  *  elsewhere); → how many files held it. A session that echoes its env puts its token in its output.
- *  A file it can't read or write doesn't stop the walk: the rest are redacted, then it throws naming
- *  each such file, which may still hold the secret. */
+ *  A file or folder it can't read or write doesn't stop the walk: the rest are redacted, then it throws
+ *  naming each one, which may still hold the secret, and each whose own name does (the secret redacted
+ *  there too); the error's `redacted` is the count. */
 export function redactSecret(dir, secret) {
   if (!secret || !existsSync(dir)) return 0;
-  let n = 0;
+  let redacted = 0;
   const failed = [];
-  for (const rel of readdirSync(dir, { recursive: true })) {
-    const f = join(dir, String(rel));
+  const visit = (f) => {
+    if (basename(f).includes(secret)) failed.push(`${f} (in its name)`);
     try {
-      if (!statSync(f).isFile()) continue;
+      const s = statSync(f);
+      // A link to a folder leads out of `dir`, so it is left alone.
+      if (s.isDirectory() && !lstatSync(f).isSymbolicLink()) for (const name of readdirSync(f)) visit(join(f, name));
+      if (!s.isFile()) return;
       const [text, hit] = redactText(readFileSync(f).toString('latin1'), secret);
-      if (!hit) continue;
+      if (!hit) return;
       writeFileSync(f, Buffer.from(text, 'latin1'));
-      n++;
+      redacted++;
     } catch (e) {
       failed.push(`${f} (${e.code ?? e.message})`);
     }
-  }
-  if (failed.length) throw new Error(`could not redact the token from ${failed.length} file(s) under ${dir}, which may still hold it: ${failed.join(', ')}`);
-  return n;
+  };
+  visit(dir);
+  if (failed.length) throw Object.assign(new Error(redactText(`could not redact the token from ${failed.length} file(s) or folder(s) under ${dir}, which may still hold it: ${failed.join(', ')}`, secret)[0]), { redacted });
+  return redacted;
 }
 
 /** Every transcript line under a round's projects dir, for the contamination scan. */
