@@ -137,6 +137,10 @@ if (e.AB_FAKE_LOCKED) {
   // Two transcripts nobody can read: a link to nothing, and a folder closed to all but root.
   if (process.platform !== 'win32') {
     symlinkSync(join(e.TEMP, 'gone'), join(cfg, 'projects', 'k', 'gone.jsonl'));
+    // A link to a folder that holds a transcript, its name the token.
+    mkdirSync(join(e.TEMP, 'away'));
+    writeFileSync(join(e.TEMP, 'away', 'x.jsonl'), 'x\\n');
+    symlinkSync(join(e.TEMP, 'away'), join(cfg, 'projects', 'k', 'l-' + e.CLAUDE_CODE_OAUTH_TOKEN));
     mkdirSync(join(cfg, 'projects', 'k', 'shut'), { mode: 0 });
   }
 }
@@ -730,7 +734,9 @@ test('#279 #286: when token redaction throws mid-walk, every other file is still
     // Once for the results dir and once for the round's transcripts, though each is walked twice.
     const named = r.stderr.split('\n').filter((l) => /could not redact the token/.test(l));
     assert.equal(named.length, 2, r.stderr);
-    for (const l of named) assert.ok(l.includes('locked.txt') && l.includes(`n-${TOKEN_PLACEHOLDER}.txt`), l);
+    for (const l of named) assert.ok(l.includes(`n-${TOKEN_PLACEHOLDER}.txt`), l);
+    // On Linux locked.txt is a link, which is not copied to the results dir.
+    assert.equal(named.filter((l) => l.includes('locked.txt')).length, process.platform === 'linux' ? 1 : 2, r.stderr);
     assert.ok(!`${r.stdout}${r.stderr}`.includes(TOKEN), `${arm}: token in the runner output`);
   }
   assert.match(fx.locked.bare.r.stdout, /removed the round dir/);
@@ -739,7 +745,7 @@ test('#279 #286: when token redaction throws mid-walk, every other file is still
   if (process.platform !== 'win32') {
     // A transcript the scan could not read: recorded and named, and the run is not graded as clean.
     const shut = join(locked.temp, 'ab', left[0], '.claude', 'projects', 'k', 'shut');
-    const unread = [join('k', 'gone.jsonl')];
+    const unread = [join('k', 'gone.jsonl'), join('k', `l-${TOKEN_PLACEHOLDER}`), ...(process.platform === 'linux' ? [join('k', 'locked.txt')] : [])];
     try {
       readdirSync(shut); // root can
     } catch {
@@ -748,6 +754,7 @@ test('#279 #286: when token redaction throws mid-walk, every other file is still
     for (const arm of ['current', 'bare']) {
       const { r, result, dir } = fx.locked[arm];
       assert.deepEqual(result.unscanned.sort(), unread, arm);
+      assert.ok(unread.every((f) => r.stdout.split('\n').some((l) => /scan could not read/.test(l) && l.includes(f))), r.stdout);
       for (const f of unread) assert.ok(r.stderr.split('\n').some((l) => /could not save/.test(l) && l.includes(f)), `${f} in: ${r.stderr}`);
       assert.match(exclusionReason({ ...result, contamination: [] }), /^unscanned: .*gone\.jsonl/);
       const again = spawnHarness(RUN, ['--rescan', dir, '--manifest', join(home, 'm', 'manifest.json'), '--tmp-maps', 'round'], { home, env: { TEMP: locked.temp, TMP: locked.temp, TMPDIR: locked.temp } });
@@ -777,7 +784,7 @@ test('grade.mjs excludes a contaminated run, holds a packet that still names its
   appendFileSync(join(runs, 'current-r2', 'diff.patch'), 'diff --git a/tmpl.md b/tmpl.md\n+**What:** <mechanism>\n');
   const r = spawnHarness(GRADE, ['--out', out, '--manifest', join(home, 'm', 'manifest.json')], { home });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /1 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
+  assert.match(r.stdout, /1 packet\(s\) in .*; excluded as contaminated or unscanned: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
   assert.equal(readdirSync(join(out, 'packets')).length, 1);
   const key = JSON.parse(readFileSync(join(out, 'blind-key.json'), 'utf8'));
   assert.deepEqual(Object.values(key.packets), [{ ticket: 'claude-config-1', arm: 'current', run: 1 }]);

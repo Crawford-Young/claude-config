@@ -230,7 +230,7 @@ test('userSample picks 10 runs balanced across arms, repeats under a salt, and k
 test('grade.mjs writes every packet for two separate graders and a blind user sample, each in its own dir with its own ids', () => {
   const { out, manifest, grade } = gradedOut('ab-grade-');
   // 16 run dirs: one crashed (no result), one excluded, one held -> 13 packets per grader.
-  assert.match(grade.stdout, /13 packet\(s\) in .*; excluded as contaminated: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
+  assert.match(grade.stdout, /13 packet\(s\) in .*; excluded as contaminated or unscanned: bare 1, current 0, solo 0, unit 0, pair 0; held as still identifying their arm: bare 0, current 1, solo 0, unit 0, pair 0/);
   assert.match(grade.stdout, /second grader: 13 packet\(s\) in .*packets-second; user sample: 10 packet\(s\) in .*packets-user/);
   const key = JSON.parse(readFileSync(join(out, 'blind-key.json'), 'utf8'));
   const runKey = (r) => `${r.ticket}/${r.arm}/${r.run}`;

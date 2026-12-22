@@ -267,39 +267,43 @@ export function redactSecret(dir, secret) {
 }
 
 /** Copy a round's projects dir `from` to `to`, entry by entry: node's recursive cpSync aborts the process
- *  at a folder it can't open. → `jsonl` (every transcript line, for the contamination scan), `failed` (each
- *  entry it couldn't save, with why) and `unscanned` (those of them the scan reads, relative to `from`). */
+ *  at a folder it can't open. Only files and folders are copied: a link could point out of the round, or
+ *  hide a transcript. → `jsonl` (every saved transcript line, as a re-scan reads them), `failed` (each entry
+ *  it couldn't save, with why) and `unscanned` (what the contamination scan may have missed, relative to
+ *  `from`: a folder or transcript among `failed`, any link, and `from` itself, by its name, when that is
+ *  missing or no transcript came out of it). */
 export function saveTranscripts(from, to) {
-  const jsonl = [];
   const failed = [];
   const unscanned = [];
   const visit = (rel) => {
     const f = join(from, rel);
     let scanned = true;
     try {
-      const dir = lstatSync(f).isDirectory();
-      scanned = dir || rel.endsWith('.jsonl');
-      if (dir) {
+      const s = lstatSync(f);
+      if (s.isDirectory()) {
         mkdirSync(join(to, rel), { recursive: true });
         for (const name of readdirSync(f)) visit(join(rel, name));
         return;
       }
-      if (scanned) jsonl.push(readFileSync(f, 'utf8'));
+      if (!s.isFile()) throw new Error(`a ${s.isSymbolicLink() ? 'link' : 'special file'}, not followed`);
+      scanned = rel.endsWith('.jsonl');
       cpSync(f, join(to, rel));
     } catch (e) {
       failed.push(`${f} (${e.code ?? e.message})`);
-      if (scanned) unscanned.push(rel);
+      if (scanned) unscanned.push(rel || basename(from));
     }
   };
-  if (existsSync(from)) visit('');
-  return { jsonl: jsonl.join('\n'), failed, unscanned };
+  visit('');
+  const jsonl = transcriptText(to);
+  if (!jsonl && !unscanned.length) unscanned.push(basename(from));
+  return { jsonl, failed, unscanned };
 }
 
-/** Every transcript line under a results dir's transcripts, for a re-scan. */
+/** Every transcript line under a results dir's transcripts, for the scan and a re-scan. */
 export function transcriptText(dir) {
   if (!existsSync(dir)) return '';
-  return readdirSync(dir, { recursive: true })
-    .filter((f) => String(f).endsWith('.jsonl'))
-    .map((f) => readFileSync(join(dir, String(f)), 'utf8'))
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith('.jsonl'))
+    .map((e) => readFileSync(join(e.parentPath, e.name), 'utf8'))
     .join('\n');
 }
