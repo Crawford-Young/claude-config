@@ -41,7 +41,7 @@ test('anything else is refused before gh runs', { skip }, () => {
     [...ok, '-XDELETE'],
     ...['', '..', '.', '../other/zz', 'zz/contents', 'zz%2Fx', 'zz?x=', 'zz#', 'zz x', 'zz\nx', '{branch}', ':branch', '*'].map((v) => swap(0, v)),
     ...['', '0', '5/reviews/7', '5?x=', '-5', '5\n6', '..'].map((v) => swap(1, v)),
-    ...['', 'delete', 'rebase\n', 'rebase -XDELETE'].map((v) => swap(2, v)),
+    ...['', 'delete', 'xrebase', 'rebasex', 'rebase\n', 'rebase -XDELETE'].map((v) => swap(2, v)),
     ...['', SHA.slice(0, 7), `${SHA}0`, `${SHA}\n`, SHA.toUpperCase(), '@/etc/hostname'].map((v) => swap(3, v)),
   ]) {
     assert.deepEqual(run(args), { status: 2, argv: null }, JSON.stringify(args));
