@@ -508,14 +508,14 @@ test('M4: gh cannot comment from the barrier env', { skip: !hasGh && 'gh not ins
 });
 
 test('M5 / Major 2 / round 6 A+B: a path the round served (a Read of hooks/README.md) is explained; a command that spells it, and every reach into the real workspace, config and temp (/tmp included), flag', () => {
-  // The fixture's real temp is a host path. Git Bash mounts /tmp at it on Windows only (msys
-  // usertemp); on Linux /tmp is a plain path, so the session's /tmp lines name nothing under the
-  // fixture temp there. scanContamination's own tests pin both cases with fixed paths on any host.
-  const gitBashTmp = process.platform === 'win32';
+  // The fixture's real temp is a host path. Git Bash has a /tmp of its own on Windows only; on Linux
+  // /tmp is a plain path, so the session's /tmp lines name nothing under the fixture temp there.
+  // scanContamination's own tests pin every mapping with fixed paths on any host.
   // The order of `paths` follows spelling order, which differs by host; compare them as a set.
   const bySet = (xs) => xs.map((x) => ({ ...x, paths: [...x.paths].sort() }));
   for (const arm of ARMS3) {
     const { result, dir } = fx[arm];
+    const gitBashTmp = process.platform === 'win32' && result.tmpMapping.mapsTo !== 'round';
     assert.ok(existsSync(join(dir, 'transcripts', 'k', 's.jsonl')), arm);
     assert.deepEqual(
       bySet(result.contamination),
@@ -541,6 +541,93 @@ test('M5 / Major 2 / round 6 A+B: a path the round served (a Read of hooks/READM
     );
   }
   assert.notEqual(fx.current.result.roundRoot, fx.bare.result.roundRoot);
+});
+
+test("#290: each result records where the round env's Git Bash puts /tmp, or why the probe got no answer", () => {
+  for (const arm of ARMS3) {
+    const m = fx[arm].result.tmpMapping;
+    assert.deepEqual(Object.keys(m), ['mapsTo', 'path', 'error'], arm);
+    if (process.platform === 'win32') assert.ok(['round', 'real', 'other'].includes(m.mapsTo), m.error);
+    else assert.deepEqual([m.mapsTo, m.path, /bash\.exe.*ENOENT/.test(m.error)], [null, null, true], `${arm}: ${m.error}`);
+  }
+});
+
+/** A copy of a finished round's results dir, its result.json changed by `edit`. */
+function savedRound(from, edit = (r) => r) {
+  const dir = join(tempDir('ab-rescan-'), 'r');
+  cpSync(from, dir, { recursive: true });
+  const file = join(dir, 'result.json');
+  writeFileSync(file, `${JSON.stringify(edit(JSON.parse(readFileSync(file, 'utf8'))), null, 2)}\n`);
+  return { dir, read: () => JSON.parse(readFileSync(file, 'utf8')) };
+}
+const rescan = (dir, args = [], temp = realTemp) =>
+  spawnHarness(RUN, ['--rescan', dir, '--manifest', join(home, 'm', 'manifest.json'), ...args], { home, env: { TEMP: temp, TMP: temp, TMPDIR: temp } });
+
+test('#290: a re-scan of a finished round, its checkout gone, finds what the round found, and rewrites the contamination fields alone', () => {
+  for (const arm of ['bare', 'solo']) {
+    const { result, dir: from } = fx[arm];
+    assert.equal(existsSync(result.checkout), false, `${arm}: the round dir is gone`);
+    const { dir, read } = savedRound(from, (r) => ({ ...r, contamination: [], contaminationExplained: [] }));
+    const r = rescan(dir);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(read(), result, arm);
+    assert.match(r.stdout, /contamination: none -> workspace \(3x in tool inputs\), config \(1x in tool inputs\)/);
+    assert.match(r.stdout, /contaminationExplained: none -> workspace \(1x in transcripts\)/);
+    // Again, on the corrected file: nothing to change.
+    assert.match(rescan(dir).stdout, /contamination: unchanged/);
+    assert.deepEqual(read(), result, arm);
+  }
+});
+
+/** A round as round 2 left it: Windows paths, no recorded mapping, the session's own /tmp files flagged. */
+const windowsRound = (edit = (r) => r) => {
+  const saved = savedRound(fx.bare.dir, ({ tmpMapping, ...r }) => edit({ ...r, roundRoot: 'C:\\T\\ab\\r1d', contamination: [{ source: 'tool inputs', label: 'temp', count: 2, paths: ['/tmp/red.txt'] }] }));
+  put(join(saved.dir, 'diff.patch'), '');
+  for (const g of ['test', 'shrunk']) put(join(saved.dir, `gate-${g}.log`), 'ok\n');
+  put(join(saved.dir, 'transcripts', 'k', 's.jsonl'), `${JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'node x > /tmp/red.txt; cat /tmp/red.txt' } }] } })}\n`);
+  return saved;
+};
+
+test("#290: a result with no recorded mapping is re-scanned under the one it is given: round clears the session's own /tmp files, real keeps them", () => {
+  const { dir, read } = windowsRound();
+  const before = read();
+  assert.match(rescan(dir, ['--tmp-maps', 'real'], 'C:\\T').stdout, /contamination: unchanged/);
+  assert.deepEqual(read().contamination, before.contamination);
+  const r = rescan(dir, ['--tmp-maps', 'round'], 'C:\\T');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /contamination: temp \(2x in tool inputs\) -> none/);
+  assert.deepEqual(read(), { ...before, contamination: [], contaminationExplained: [] });
+
+  // A recorded mapping is what the re-scan reads.
+  const recorded = windowsRound((x) => ({ ...x, tmpMapping: { mapsTo: 'round', path: 'C:\\T\\ab\\r1d\\tmp', error: null } }));
+  assert.equal(rescan(recorded.dir, [], 'C:\\T').status, 0);
+  assert.deepEqual(recorded.read().contamination, []);
+});
+
+test('#290: a re-scan that lacks something it needs refuses, names it and leaves result.json alone', () => {
+  const round = ['--tmp-maps', 'round'];
+  const refuses = (saved, args, why, temp = 'C:\\T') => {
+    const before = readFileSync(join(saved.dir, 'result.json'), 'utf8');
+    const r = rescan(saved.dir, args, temp);
+    assert.notEqual(r.status, 0, String(why));
+    assert.match(r.stderr, why);
+    assert.equal(readFileSync(join(saved.dir, 'result.json'), 'utf8'), before);
+  };
+  refuses(windowsRound(), [], /records no \/tmp mapping.*--tmp-maps/);
+  refuses(windowsRound(), ['--tmp-maps', 'elsewhere'], /--tmp-maps/);
+  refuses(savedRound(fx.bare.dir), round, /already records/, realTemp);
+  refuses(windowsRound(), round, /C:\\T\\ab\\r1d.*temp/, realTemp);
+  refuses(windowsRound((r) => ({ ...r, ticket: 'gone-1' })), round, /gone-1/);
+  refuses(windowsRound((r) => ({ ...r, parent: 'd'.repeat(40) })), round, /d{40}/);
+  refuses(windowsRound((r) => ({ ...r, arm: 'current', harness: 'e'.repeat(40) })), round, /e{40}/);
+  for (const piece of ['transcripts', 'diff.patch', 'gate-shrunk.log']) {
+    const saved = windowsRound();
+    rmSync(join(saved.dir, piece), { recursive: true });
+    refuses(saved, round, new RegExp(`lacks ${piece.replace('.', '\\.')}`));
+  }
+  const none = rescan(join(home, 'no-such-round'), round);
+  assert.notEqual(none.status, 0);
+  assert.match(none.stderr, /no readable result\.json/);
 });
 
 test('Major C (round 6): when capture throws after claude.stderr.log, no token is left on disk, and the round is removed or, under --keep, named for removal', () => {

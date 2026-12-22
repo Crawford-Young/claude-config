@@ -4,6 +4,7 @@
 //
 //   node scripts/ab/run.mjs --dry-run [--only <ticket>] [--arm bare|current|solo|unit|pair] [--run <n>] [--out <dir>] [--manifest <file>]
 //   node scripts/ab/run.mjs --only <ticket> --arm <bare|current|solo|unit|pair> --run <n> [--keep] [--out <dir>] [--manifest <file>] [--timeout-min 120]
+//   node scripts/ab/run.mjs --rescan <results dir> [--tmp-maps round|real] [--manifest <file>]
 //
 // Auth: a live run refuses to start without CLAUDE_CODE_OAUTH_TOKEN, and never copies your login.
 // Create a token once with `claude setup-token`, then run each cleared round from your own PowerShell
@@ -26,6 +27,8 @@
 // round ends, a failed capture included, the token is redacted from the results and the round's
 // transcripts and the round dir is removed (--keep retains it). A live run takes exactly one round, so
 // each is cleared on its own; --dry-run prints the commands, paths and estimate and touches nothing.
+// --rescan runs today's contamination scan over a finished round's results dir and rewrites the
+// contamination fields of its result.json; it runs no model and needs no token.
 
 import { randomBytes } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,10 +37,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { die, git, isMain, log, parseArgs, readIfExists, workspaceRoot } from '../lib.mjs';
-import { ARMS, DEFAULT_OUT, RUN_COMMAND, addedLines, claudeCommand, gateVerdict, loadManifest, parseClaudeJson, planRound, readResult, scanContamination, scanRoots, selectRounds, spawnedTypes, subagentMetrics, subagentNotes, tokenHelp, tokenHow, transcriptParts, usesHarness } from './ab-lib.mjs';
-import { TOKEN_PLACEHOLDER, must, prepareRound, realClaudePaths, redactSecret, redactText, releaseRound, runClaude, transcriptText, treeExplains, treeHasLine } from './round.mjs';
+import { ARMS, DEFAULT_OUT, HARNESS_PATH, RUN_COMMAND, addedLines, claudeCommand, gateVerdict, loadManifest, parseClaudeJson, planRound, readResult, samePath, scanContamination, scanRoots, selectRounds, spawnedTypes, subagentMetrics, subagentNotes, tokenHelp, tokenHow, transcriptParts, usesHarness } from './ab-lib.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, must, prepareRound, probeTmpMapping, realClaudePaths, redactSecret, redactText, releaseRound, runClaude, transcriptText, treeExplains, treeHasLine } from './round.mjs';
 
-const AB_DIR = dirname(fileURLToPath(import.meta.url));
+const MANIFEST = join(dirname(fileURLToPath(import.meta.url)), 'manifest.json');
 
 /** Display form of an argv: an arg with a space or shell metacharacter is double-quoted. */
 const show = (argv) => argv.map((a) => (/[\s"'*$&|<>;()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)).join(' ');
@@ -78,16 +81,26 @@ function printPlan(p, cmd) {
   log('  writes: the results dir; the round dir is removed after capture (--keep retains it)');
 }
 
+/** Contamination entries on one line. */
+const reaches = (found) => found.map((x) => `${x.label} (${x.count}x in ${x.source})`).join(', ');
+
 if (isMain(import.meta.url)) await main();
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.rescan) {
+    try {
+      return rescan(String(args.rescan), { tmpMaps: args['tmp-maps'], manifestFile: args.manifest });
+    } catch (e) {
+      die(e.message);
+    }
+  }
   const dry = Boolean(args['dry-run']);
   if (!dry && !(typeof args.only === 'string' && typeof args.arm === 'string' && typeof args.run === 'string')) {
     die(`a live run takes exactly one round: --only <ticket> --arm <${ARMS.join('|')}> --run <n> (or --dry-run to preview any selection)`);
   }
   if (!dry && !process.env.CLAUDE_CODE_OAUTH_TOKEN) die(tokenHelp(RUN_COMMAND));
-  const manifest = loadManifest(args.manifest || join(AB_DIR, 'manifest.json'));
+  const manifest = loadManifest(args.manifest || MANIFEST);
   const out = args.out || DEFAULT_OUT;
   const measured = measuredRuns(out);
   let rounds;
@@ -159,11 +172,13 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
   };
   rmSync(baseIndex, { force: true });
 
+  const probeTmp = () => probeTmpMapping(env, { roundTmp: l.tmp, realTemp: tmpdir() });
+  const tmpBefore = probeTmp();
   log(`running claude (${p.ticket.id} ${p.arm} r${p.run}) in ${l.checkout}; this takes a while`);
   const started = new Date();
   const c = await runClaude(cmd, p.claude.args, { cwd: l.checkout, env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: token }, input: prompt, timeoutMs });
   const wallMs = Date.now() - started.getTime();
-  const { claude, diffStat, gates, contamination, contaminationExplained, subagents } = capture(p, { env, workspace, c, baseline });
+  const { claude, diffStat, gates, tmpMapping, contamination, contaminationExplained, subagents } = capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp });
   // The token is redacted from every file in the results dir and the round's transcripts (runRound
   // does it again whatever happens), and from result.json before it is written.
   let tokenRedactions = redactSecret(p.resultsDir, token) + redactSecret(join(l.config, 'projects'), token);
@@ -184,6 +199,7 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
     baseline,
     diffStat,
     gates,
+    tmpMapping,
     contamination,
     contaminationExplained,
     subagents,
@@ -197,7 +213,7 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
   const pct = (x) => (x === null ? '?' : `${Math.round(x * 1000) / 10}%`);
   log(`subagents: ${subagents.spawned ? `${subagents.spawned} spawned on ${subagents.models.join(', ') || '?'}, ${pct(subagents.tokens.share)} of tokens, ${pct(subagents.costUsd?.share ?? null)} of cost` : 'none spawned'}`);
   for (const n of subagents.notes) log(`note: ${n}`);
-  if (contamination.length) log(`WARNING: the run reached the real ${contamination.map((x) => `${x.label} (${x.count}x in ${x.source})`).join(', ')}; grade.mjs excludes it. See ${join(p.resultsDir, 'result.json')}`);
+  if (contamination.length) log(`WARNING: the run reached the real ${reaches(contamination)}; grade.mjs excludes it. See ${join(p.resultsDir, 'result.json')}`);
   if (contaminationExplained.length) log(`note: ${contaminationExplained.reduce((n, x) => n + x.count, 0)} real-path mention(s) in what the round served are explained, not flagged (the round's own files spell them, or bare /tmp)`);
   if (tokenRedactions) log(`WARNING: the session wrote its OAuth token into ${tokenRedactions} file(s); each copy is redacted as ${TOKEN_PLACEHOLDER}`);
   if (!claude.ok) log(`WARNING: claude's output was not a result (exit ${c.status}${c.timedOut ? ', timed out' : ''}); see ${join(p.resultsDir, 'claude.stderr.log')}`);
@@ -205,7 +221,7 @@ async function playRound(p, cmd, { workspace, timeoutMs, token }) {
 }
 
 /** After the session: its output, its diff, the gates, its transcripts and the contamination scan, written to the results dir. */
-function capture(p, { env, workspace, c, baseline }) {
+function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp }) {
   const l = p.layout;
   writeFileSync(join(p.resultsDir, 'claude.json'), c.stdout);
   writeFileSync(join(p.resultsDir, 'claude.stderr.log'), c.stderr);
@@ -241,29 +257,82 @@ function capture(p, { env, workspace, c, baseline }) {
 
   const projects = join(l.config, 'projects');
   if (existsSync(projects)) cpSync(projects, join(p.resultsDir, 'transcripts'), { recursive: true });
-  // Model-written code runs in the gates too, so their logs and the diff's added lines are scanned with
-  // the transcripts. The round is masked (it sits under the real temp, which Git Bash also spells /tmp).
-  // What the session wrote (its tool inputs, its diff) always flags, but for a line an Edit, Write or
-  // MultiEdit wrote that the checkout holds verbatim at the parent (user, 2026-10-19). In what the round
-  // served, a path the round's own tree spells, at the parent or the harness commit, is explained.
   const jsonl = transcriptText(projects);
-  const { inputs, edits, served } = transcriptParts(jsonl);
-  const sources = { transcripts: served, 'tool inputs': inputs, 'edit content': edits, 'diff.patch': addedLines(readIfExists(join(p.resultsDir, 'diff.patch')) ?? '') };
-  for (const g of gates) sources[`gate-${g.name}.log`] = g.output;
-  const checkout = { repo: l.checkout, sha: p.ticket.parent };
-  const trees = [checkout, ...(usesHarness(p.arm) ? [{ repo: l.harness, sha: p.ticket.harness }] : [])];
-  const real = realClaudePaths();
-  const scan = scanContamination(sources, scanRoots({ workspace, config: real.config, globalJson: real.globalJson, temp: tmpdir() }), {
-    mask: [l.root],
-    explains: treeExplains(trees),
-    lineExplains: treeHasLine([checkout]),
-    tmp: tmpdir(),
-    written: ['tool inputs', 'diff.patch'],
-    byLine: ['edit content'],
+  const tmpMapping = heldTmpMapping(tmpBefore, probeTmp());
+  const scan = scanRound({
+    jsonl,
+    diff: readIfExists(join(p.resultsDir, 'diff.patch')) ?? '',
+    gates,
+    roundRoot: l.root,
+    checkout: { repo: l.checkout, sha: p.ticket.parent },
+    harness: usesHarness(p.arm) ? { repo: l.harness, sha: p.ticket.harness } : null,
+    tmpMapsTo: tmpMapping.mapsTo,
+    workspace,
   });
   // #374: the subagents the round's own transcripts show, beside the count claude reports.
   // #494: the agent types it spawned, so a pair run that spawned a tester is named.
   const metrics = { ...subagentMetrics(jsonl, claude.modelUsage), types: spawnedTypes(jsonl) };
   const subagents = { ...metrics, reportedSpawned: claude.subagentsSpawned, notes: subagentNotes(p.arm, metrics, claude.subagentsSpawned) };
-  return { claude, diffStat, gates: gates.map(({ output, ...g }) => g), contamination: scan.flagged, contaminationExplained: scan.explained, subagents };
+  return { claude, diffStat, gates: gates.map(({ output, ...g }) => g), tmpMapping, contamination: scan.flagged, contaminationExplained: scan.explained, subagents };
+}
+
+/** The contamination scan of one round, at capture or later: its transcripts, its diff, its gates' logs
+ *  ([{name, output}]), and the `checkout` and `harness` ({repo, sha}) whose files explain what it was served. */
+function scanRound({ jsonl, diff, gates, roundRoot, checkout, harness, tmpMapsTo, workspace }) {
+  // Model-written code runs in the gates too, so their logs and the diff's added lines are scanned with
+  // the transcripts. The round is masked (it sits under the real temp, which Git Bash can also spell /tmp).
+  // What the session wrote (its tool inputs, its diff) always flags, but for a line an Edit, Write or
+  // MultiEdit wrote that the checkout holds verbatim at the parent (user, 2026-10-19). In what the round
+  // served, a path the round's own tree spells, at the parent or the harness commit, is explained.
+  const { inputs, edits, served } = transcriptParts(jsonl);
+  const sources = { transcripts: served, 'tool inputs': inputs, 'edit content': edits, 'diff.patch': addedLines(diff) };
+  for (const g of gates) sources[`gate-${g.name}.log`] = g.output;
+  const real = realClaudePaths();
+  return scanContamination(sources, scanRoots({ workspace, config: real.config, globalJson: real.globalJson, temp: tmpdir() }), {
+    mask: [roundRoot],
+    explains: treeExplains([checkout, ...(harness ? [harness] : [])]),
+    lineExplains: treeHasLine([checkout]),
+    tmp: tmpdir(),
+    tmpMapsTo,
+    written: ['tool inputs', 'diff.patch'],
+    byLine: ['edit content'],
+  });
+}
+
+/** Scan a finished round again from its results dir and rewrite result.json's contamination fields. The
+ *  round's checkouts are gone, so the workspace's own repos answer for them at the recorded commits.
+ *  Throws, writing nothing, when anything the scan reads is missing. `tmpMaps` is the /tmp mapping of a
+ *  result that records none (before #290). */
+function rescan(dir, { tmpMaps, manifestFile }) {
+  const file = join(dir, 'result.json');
+  const result = readResult(file);
+  if (!result) throw new Error(`no readable result.json in ${dir}`);
+  if (result.tmpMapping && tmpMaps !== undefined) throw new Error(`${file} already records its /tmp mapping (${result.tmpMapping.mapsTo}): drop --tmp-maps`);
+  if (!result.tmpMapping && !['round', 'real'].includes(tmpMaps)) throw new Error(`${file} records no /tmp mapping: say where the session's Git Bash put /tmp with --tmp-maps round (the round's own tmp) or --tmp-maps real (the real temp)`);
+  // The real paths come from this shell's env, so it has to be the round's: same machine, user and temp.
+  const root = String(result.roundRoot);
+  if (!samePath(join(tmpdir(), 'ab', root.split(/[\\/]/).pop()), root)) throw new Error(`the round ran in ${root}, which is not under this shell's temp (${tmpdir()}): re-scan from the machine and shell the round ran from`);
+  const ticket = loadManifest(manifestFile || MANIFEST).tickets.find((t) => t.id === result.ticket);
+  if (!ticket) throw new Error(`the manifest holds no ticket ${result.ticket}, so its repo is unknown`);
+
+  const workspace = workspaceRoot();
+  const checkout = { repo: join(workspace, ticket.path), sha: result.parent };
+  const harness = usesHarness(result.arm) ? { repo: join(workspace, HARNESS_PATH), sha: result.harness } : null;
+  for (const { repo, sha } of [checkout, harness].filter(Boolean)) {
+    if (git(repo, ['cat-file', '-e', `${sha}^{tree}`]).code !== 0) throw new Error(`${repo} does not hold ${sha}, whose files the scan reads: fetch it first`);
+  }
+  const jsonl = transcriptText(join(dir, 'transcripts'));
+  const diff = readIfExists(join(dir, 'diff.patch'));
+  const gates = result.gates.map(({ name }) => ({ name, output: readIfExists(join(dir, `gate-${name}.log`)) }));
+  const lacks = [...(jsonl ? [] : ['transcripts']), ...(diff === null ? ['diff.patch'] : []), ...gates.filter((g) => g.output === null).map((g) => `gate-${g.name}.log`)];
+  if (lacks.length) throw new Error(`${dir} lacks ${lacks.join(', ')}: the scan reads every saved piece`);
+
+  const scan = scanRound({ jsonl, diff, gates, roundRoot: root, checkout, harness, tmpMapsTo: result.tmpMapping ? result.tmpMapping.mapsTo : tmpMaps, workspace });
+  const now = { contamination: scan.flagged, contaminationExplained: scan.explained };
+  writeFileSync(file, `${JSON.stringify({ ...result, ...now }, null, 2)}\n`);
+  for (const [field, found] of Object.entries(now)) {
+    const was = result[field] ?? [];
+    log(`${field}: ${JSON.stringify(was) === JSON.stringify(found) ? 'unchanged' : `${reaches(was) || 'none'} -> ${reaches(found) || 'none'}`}`);
+  }
+  log(`re-scanned ${file}`);
 }

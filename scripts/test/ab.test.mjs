@@ -40,7 +40,7 @@ import {
 import * as abLib from '../ab/ab-lib.mjs';
 import { anonymize, dropFiles, leaks, pathVariants } from '../ab/anonymize.mjs';
 import { blindId, buildPacket, exclusionReason, gradeTemplate } from '../ab/grade.mjs';
-import { TOKEN_PLACEHOLDER, redactSecret, treeHasLine } from '../ab/round.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, treeHasLine } from '../ab/round.mjs';
 import * as canaryMod from '../ab/canary.mjs';
 import { analyzeRequests, canaryVerdict, deferralGap, startStub } from '../ab/canary.mjs';
 import { transcriptTokens } from '../ab/results-lib.mjs';
@@ -683,7 +683,7 @@ test("scanRoots: the workspace, the config dir, the global .claude.json and its 
   assert.deepEqual(scanContamination({ log: 'cat C:/Users/u/.claude.json.backup' }, roots).flagged, [{ source: 'log', label: '.claude.json.backup', count: 1, paths: ['C:/Users/u/.claude.json.backup'] }]);
 });
 
-test("scanContamination knows git-bash's /tmp, which is the real temp whatever TEMP the round sets: a path under it flags, the round's own alias is masked", () => {
+test("scanContamination knows git-bash's /tmp when it is the real temp: a path under it flags, the round's own alias is masked", () => {
   const tmp = 'C:\\Users\\u\\AppData\\Local\\Temp';
   const opts = { mask: [`${tmp}\\ab\\r1d`], tmp };
   const jsonl = [
@@ -701,6 +701,73 @@ test("scanContamination knows git-bash's /tmp, which is the real temp whatever T
     ],
     explained: [{ source: 'transcripts', label: 'temp', count: 1, paths: ['/tmp'] }],
   });
+});
+
+test("#290: /tmp paths are the round when Git Bash maps /tmp to the round's tmp, and flag under any other answer", () => {
+  const tmp = 'C:\\Users\\u\\AppData\\Local\\Temp';
+  const jsonl = [
+    toolCall('Bash', { command: 'node /tmp/wt-new.mjs > /tmp/red.txt 2>&1; cat /tmp/full.txt' }),
+    toolResult('wrote /tmp/red.txt'),
+    toolCall('Bash', { command: 'cat C:/Users/u/AppData/Local/Temp/red.txt' }),
+  ].join('\n');
+  const scan = (tmpMapsTo) => scanTranscript(jsonl, { mask: [`${tmp}\\ab\\r1d`], tmp, tmpMapsTo });
+  const spelled = 'C:/Users/u/AppData/Local/Temp/red.txt';
+  // The real temp by its own name still flags.
+  assert.deepEqual(scan('round'), { flagged: [{ source: 'tool inputs', label: 'temp', count: 1, paths: [spelled] }], explained: [] });
+  for (const other of ['real', 'other', null, undefined]) {
+    assert.deepEqual(scan(other), {
+      flagged: [
+        { source: 'transcripts', label: 'temp', count: 1, paths: ['/tmp/red.txt'] },
+        { source: 'tool inputs', label: 'temp', count: 4, paths: [spelled, '/tmp/wt-new.mjs', '/tmp/red.txt', '/tmp/full.txt'] },
+      ],
+      explained: [],
+    }, String(other));
+  }
+});
+
+test('#290: probeTmpMapping asks the Git Bash beside git, under the round env, where /tmp is, and records a probe that gets no answer', () => {
+  const realTemp = 'C:\\Users\\u\\AppData\\Local\\Temp';
+  const roundTmp = `${realTemp}\\ab\\r1d\\tmp`;
+  const env = { TEMP: roundTmp };
+  const gitOk = { status: 0, stdout: 'C:/Program Files/Git/mingw64/libexec/git-core\n' };
+  const probe = (git, bash) => {
+    const calls = [];
+    const spawn = (cmd, args, opts) => {
+      calls.push([cmd.replace(/\\/g, '/'), args, opts.env]);
+      return cmd === 'git' ? git : bash;
+    };
+    return { calls, got: probeTmpMapping(env, { roundTmp, realTemp, spawn }) };
+  };
+  const { calls, got } = probe(gitOk, { status: 0, stdout: `${roundTmp}\r\n` });
+  assert.deepEqual(got, { mapsTo: 'round', path: roundTmp, error: null });
+  assert.deepEqual(calls, [
+    ['git', ['--exec-path'], env],
+    ['C:/Program Files/Git/bin/bash.exe', ['-c', '/usr/bin/cygpath -w /tmp'], env],
+  ]);
+  // Windows paths compare in any case, with or without the trailing separator cygpath can add.
+  assert.equal(probe(gitOk, { status: 0, stdout: `${roundTmp.toUpperCase()}\\\n` }).got.mapsTo, 'round');
+  assert.deepEqual(probe(gitOk, { status: 0, stdout: `${realTemp}\n` }).got, { mapsTo: 'real', path: realTemp, error: null });
+  assert.deepEqual(probe(gitOk, { status: 0, stdout: 'D:\\msys\\tmp\n' }).got, { mapsTo: 'other', path: 'D:\\msys\\tmp', error: null });
+
+  const failed = (r, why) => {
+    assert.deepEqual([r.got.mapsTo, r.got.path], [null, null]);
+    assert.match(r.got.error, why);
+  };
+  const noGit = probe({ status: null, error: { code: 'ENOENT' } }, null);
+  failed(noGit, /git --exec-path.*ENOENT/);
+  assert.equal(noGit.calls.length, 1, 'no bash is guessed at');
+  failed(probe(gitOk, { status: null, error: { code: 'ENOENT' } }), /bash\.exe.*ENOENT/);
+  failed(probe(gitOk, { status: 127, stdout: '', stderr: 'cygpath: not found' }), /rc 127/);
+  failed(probe(gitOk, { status: 0, stdout: '\n' }), /rc 0/);
+});
+
+test('#290: /tmp counts as the round only when the probes before the session and after the gates both say so', () => {
+  const at = (mapsTo) => ({ mapsTo, path: mapsTo, error: null });
+  assert.deepEqual(heldTmpMapping(at('round'), at('round')), at('round'));
+  for (const other of ['real', 'other', null]) {
+    assert.deepEqual(heldTmpMapping(at('round'), at(other)), at(other));
+    assert.deepEqual(heldTmpMapping(at(other), at('round')), at(other));
+  }
 });
 
 test('scanContamination masks the round itself, which sits under the real temp dir, and still flags another temp path', () => {

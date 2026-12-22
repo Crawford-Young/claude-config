@@ -130,6 +130,8 @@ export function doneWhen(body) {
 }
 
 const norm = (p) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+/** Whether two paths are the same one, in either separator and any case. */
+export const samePath = (a, b) => norm(a) === norm(b);
 const isInside = (child, parent) => norm(child) === norm(parent) || norm(child).startsWith(`${norm(parent)}/`);
 
 /** A round's directories. The same for every arm and free of the arm's name: <root> is the session's
@@ -478,9 +480,9 @@ const ALIAS_START = '(?<=^|[\\s"\'`<>|*?,;()[\\]{}=:&]|\\\\[nrt])';
 // tmp) can't start a /tmp path.
 const ROUND_MASK = '@round@';
 
-/** Git Bash's spelling of `p` under its /tmp mount, which is the real temp `tmp` whatever TEMP the round
- *  sets (msys's usertemp mount): '/tmp' for `tmp` itself, null for a path outside it. Only a Windows
- *  temp (a drive path) has that mount; elsewhere /tmp is a plain path its own spelling covers. */
+/** Git Bash's spelling of `p` when its /tmp mount is the real temp `tmp`: '/tmp' for `tmp` itself, null
+ *  for a path outside it. Only a Windows temp (a drive path) has that mount; elsewhere /tmp is a plain
+ *  path its own spelling covers. */
 function tmpAlias(p, tmp) {
   if (!tmp || !/^[A-Za-z]:[\\/]/.test(tmp) || !isInside(p, tmp)) return null;
   return `/tmp${fwd(p).slice(fwd(tmp).replace(/\/+$/, '').length)}`;
@@ -531,14 +533,17 @@ export function scanRoots({ workspace, config, globalJson, temp }) {
  *  kept line explains and a new one, or a piece of a tree line, flags (user, 2026-10-19). Elsewhere, what
  *  the round served, a whole matched path that `explains` (the round's own tree spells it, at any
  *  escaping level) is explained, not flagged, and so is bare /tmp (Claude Code's own environment note
- *  names it). → {flagged, explained}: [{source, label, count, paths}]. */
-export function scanContamination(sources, roots, { mask = [], explains = () => false, lineExplains = () => false, tmp, written = [], byLine = [] } = {}) {
-  const masks = mask.flatMap((m) => pathSpellings(m, tmp).map((s) => s.text)).sort((a, b) => b.length - a.length);
+ *  names it). `tmpMapsTo` is where the round's Git Bash put /tmp (probeTmpMapping): at 'round', a /tmp
+ *  path is the round itself, so none is looked for; at anything else, an unanswered probe included, /tmp
+ *  reads as the real temp. → {flagged, explained}: [{source, label, count, paths}]. */
+export function scanContamination(sources, roots, { mask = [], explains = () => false, lineExplains = () => false, tmp, tmpMapsTo, written = [], byLine = [] } = {}) {
+  const mounted = tmpMapsTo === 'round' ? undefined : tmp;
+  const masks = mask.flatMap((m) => pathSpellings(m, mounted).map((s) => s.text)).sort((a, b) => b.length - a.length);
   const blank = (t) => masks.reduce((s, m) => s.replace(new RegExp(esc(m), 'gi'), ROUND_MASK), t);
   // A spelling ends at a separator or a non-name character: C:\Users\u\code2 is not the workspace.
   const patterns = roots.map(({ path, label }) => ({
     label,
-    spellings: pathSpellings(path, tmp).map(({ text: v, sep, alias }) => ({ v, alias, re: new RegExp(`${alias ? ALIAS_START : ''}${esc(v)}${RIGHT}(?:${NAME}|${sep})*`, 'gi') })),
+    spellings: pathSpellings(path, mounted).map(({ text: v, sep, alias }) => ({ v, alias, re: new RegExp(`${alias ? ALIAS_START : ''}${esc(v)}${RIGHT}(?:${NAME}|${sep})*`, 'gi') })),
   }));
   const flagged = [];
   const explained = [];

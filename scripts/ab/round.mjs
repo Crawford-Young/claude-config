@@ -10,17 +10,17 @@
 //                               and unit overlays agents/unit.md and agents/tester.md from the live harness,
 //                               pair agents/unit.md alone with arms/pair-unit.patch applied (#494)
 //   AppData/{Roaming,Local}     APPDATA and LOCALAPPDATA, so Windows code finds the round as its home too
-//   tmp/                        TEMP, TMP and TMPDIR, so the session's temp files stay in the round (Git
-//                               Bash's /tmp still mounts the real %TEMP%; the contamination scan watches it)
+//   tmp/                        TEMP, TMP and TMPDIR, so the session's temp files stay in the round;
+//                               Git Bash's /tmp follows it or not (probeTmpMapping)
 //   .config/gh, .gitconfig      gh with no login; git with no credential helper and no transport
 
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '../lib.mjs';
-import { PAIR_PATCH_FILE, RUN_COMMAND, applyPatch, ancestorClaudeMds, barrierEnv, checkoutSteps, childEnv, gitconfigEntries, promptFrom, pruneClaudeJson, tokenHelp, transformSettings, usesHarness } from './ab-lib.mjs';
+import { PAIR_PATCH_FILE, RUN_COMMAND, applyPatch, ancestorClaudeMds, barrierEnv, checkoutSteps, childEnv, gitconfigEntries, promptFrom, pruneClaudeJson, samePath, tokenHelp, transformSettings, usesHarness } from './ab-lib.mjs';
 
 /** Run an argv; throw with its output on failure. → stdout */
 export function must(argv, opts = {}) {
@@ -108,6 +108,38 @@ export function prepareRound(plan, { workspace }) {
   const overlay = plan.overlay.length ? plan.overlay.map((o) => ({ file: o.file, blob: blob(o.to), ...(o.patch && { source: blob(o.from), patch: PAIR_PATCH_FILE, patchBlob: blob(o.patch) }) })) : null;
   return { env: childEnv(process.env, barrierEnv(l)), prompt: promptFrom(ticket.body), overlay };
 }
+
+/** Where Git Bash mounts /tmp in a session run under `env`: the bash.exe beside git (the one claude
+ *  finds), spawned straight from node as claude spawns it, answers `cygpath -w /tmp`. msys follows the
+ *  TEMP it is given, except under a Git Bash parent, where /tmp stays the real temp (#290). → {mapsTo:
+ *  'round' | 'real' | 'other', path, error}, mapsTo and path null with the reason in `error` when there
+ *  is no answer (no Git Bash: any POSIX host). */
+export function probeTmpMapping(env, { roundTmp, realTemp, spawn = spawnSync }) {
+  const ask = (cmd, args) => {
+    const r = spawn(cmd, args, { env, encoding: 'utf8', timeout: 30_000, windowsHide: true });
+    const out = r.status === 0 ? r.stdout.trim() : '';
+    return { out, error: out ? null : `${cmd} ${args.join(' ')} gave no answer (${r.error?.code ?? `rc ${r.status}`})` };
+  };
+  const git = ask('git', ['--exec-path']);
+  // <Git>/mingw64/libexec/git-core -> <Git>/bin/bash.exe
+  const { out: path, error } = git.error ? git : ask(join(git.out, '..', '..', '..', 'bin', 'bash.exe'), ['-c', '/usr/bin/cygpath -w /tmp']);
+  if (error) return { mapsTo: null, path: null, error };
+  // Resolved, because either side can carry an 8.3 short name.
+  const full = (p) => {
+    try {
+      return realpathSync.native(p);
+    } catch {
+      return p;
+    }
+  };
+  const is = (p) => samePath(full(path), full(p));
+  return { mapsTo: is(roundTmp) ? 'round' : is(realTemp) ? 'real' : 'other', path, error: null };
+}
+
+/** The mapping the scan goes by, from the probes `before` the session and `after` the gates. Every Git Bash
+ *  of the user may share one mount table, so one opened mid-round could move /tmp: it is the round's only
+ *  when both probes say so, else the answer that differs. */
+export const heldTmpMapping = (before, after) => (before.mapsTo === 'round' ? after : before);
 
 /** The round dir after the round: kept (`keep`) with a PowerShell line to remove it, else removed. */
 export async function releaseRound(root, keep) {
