@@ -19,7 +19,8 @@
 #   6. Auto-compact window 200000: modelSettings.<id>.autoCompactWindow merged into
 #      ~/.claude/settings.json (the file a live session was seen to read) and CLAUDE_CODE_AUTO_COMPACT_WINDOW
 #      into the managed settings (scripts/cloud-compact.mjs). A session re-runs it itself.
-#   7. Deny rules in ~/.claude/settings.json for connector tools no coding session uses (scripts/cloud-tools.mjs, #508).
+#   7. Deny rules in ~/.claude/settings.json for connector tools no coding session uses (#508), and the
+#      allow rule for merging a pull request (scripts/cloud-tools.mjs).
 #
 # A failed step warns and moves on: a broken bootstrap must not block a session.
 # Tests: SETUP_CLOUD_SKIP_TOOLCHAINS=1 skips step 4; SETUP_CLOUD_BIN_DIR (default /usr/local/bin)
@@ -208,8 +209,9 @@ done
 node "$REPO/scripts/cloud-compact.mjs" ${SETUP_CLOUD_MANAGED_SETTINGS:+"$SETUP_CLOUD_MANAGED_SETTINGS"} >/dev/null ||
     warn "cloud-compact failed"
 
-# --- 7. unused connector tools ---
+# --- 7. unused connector tools, and merging ---
 # Deny rules in ~/.claude/settings.json keep them out of every new session's fixed prefix (#508).
+# One allow rule lets a session merge a pull request (owner ruling 2026-12-22).
 node "$REPO/scripts/cloud-tools.mjs" >/dev/null || warn "cloud-tools failed"
 
 echo "setup-cloud: done (root $ROOT; domains:${domains:- none})"

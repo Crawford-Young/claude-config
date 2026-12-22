@@ -672,9 +672,9 @@
    "kind": "script",
    "label": "cloud-tools.mjs",
    "file": "scripts/cloud-tools.mjs",
-   "summary": "Run by setup-cloud.sh step 7 (#508): appends permissions.deny rules to ~/.claude/settings.json for connector tools no coding session uses (claude-artifacts, Claude_Docs, and the remote server's environment, computer and trust tools), so they leave every new session's fixed prefix.",
+   "summary": "Run by setup-cloud.sh step 7 (#508): appends permissions.deny rules to ~/.claude/settings.json for connector tools no coding session uses (claude-artifacts, Claude_Docs, and the remote server's environment, computer and trust tools), so they leave every new session's fixed prefix. Also appends one permissions.allow rule: merging a pull request in a Crawford-Young repo (owner ruling 2026-12-22).",
    "rules": [
-    "Merges, never overwrites; the owner's own deny rules stay; a rerun writes nothing",
+    "Merges, never overwrites; the owner's own rules stay; a rerun writes nothing",
     "A live session keeps the definitions it already loaded (cache holds); the cut applies from the next session",
     "Malformed JSON is left alone, exit 0"
    ]
