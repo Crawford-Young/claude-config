@@ -29,7 +29,7 @@ claude-config is public, so a session that didn't attach it still gets a read-on
 3. Generates `<root>/CLAUDE.md` from `workspace/cloud/CLAUDE.md` (the cloud rules, first so they win), the universal file, the domain file of each domain present (Godot project → games, Tauri or Expo → apps, other `package.json` → web) and `skills/INDEX.md`. Claude Code loads it for any cwd under the root, so the index needs no SessionStart hook.
 4. Installs what the attached repos need: `just`, Godot 4.7.1 when a games repo is attached, and Git LFS objects (a cloud clone leaves pointer stubs).
 5. Wires `context-gauge` and `subagent-budget` (with the cloud bands) and the `cloud-stop-guard` Stop hook into each checkout's `.claude/settings.json`, untracked or tracked (`scripts/cloud-hooks.mjs`, section 6).
-6. Merges `autoCompactWindow` 200000 into `~/.claude/settings.json` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` into `/etc/claude-code/managed-settings.json` (`scripts/cloud-compact.mjs`, section 6).
+6. Merges `autoCompactWindow` 200000 (and Opus 5.6 `effortLevel` `high` when unset) into `~/.claude/settings.json` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` into `/etc/claude-code/managed-settings.json` (`scripts/cloud-compact.mjs`, section 6).
 
 It takes about 7 s with all 15 repos attached and never fails the session: each step warns and moves on.
 

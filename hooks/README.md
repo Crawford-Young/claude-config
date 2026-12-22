@@ -360,7 +360,7 @@ Hooks bind per checkout: a single-repo session reads its own `<repo>/.claude/set
 `scripts/cloud-hooks.mjs`, which merges context-gauge (UserPromptSubmit, PostToolUse) and
 subagent-budget (PreToolUse) and cloud-stop-guard (Stop) into that file in command-string form with the path quoted,
 plus an `env` block with the cloud bands (`CLAUDE_CTX_NUDGE` 125000, `_WARN` 135000,
-`_BLOCK` 100000000, never reached) and `CLAUDE_CTX_CLOUD` 1, which switches the band texts to "auto-compact will run". An untracked file is listed in
+`_BLOCK` 100000000, never reached) and `CLAUDE_CTX_CLOUD` 1, which switches the band texts to "auto-compact will run". Setup step 6 (`cloud-compact.mjs`) also pins Opus 5.6 to `effortLevel` `high` in `~/.claude/settings.json` when none is set; a local machine sets it by hand (#529). An untracked file is listed in
 `.git/info/exclude`; a tracked one (metroduel's `enabledPlugins`, #475) is merged in the working
 copy and marked `git update-index --skip-worktree`, so its own keys still apply and `git status`,
 `git add` and `commit -a` don't see the hooks. A tracked file that differs from HEAD, a sparse
@@ -415,7 +415,10 @@ The window is only a **floor**: when one is known, `blockAt = min(250k, 0.94 ×
 window)`, and warn and nudge are clamped to never exceed it, so the bands stay
 ordered on a small window (warn and nudge default to 0.8 and 0.6 of the hard stop when that is below 250k) and the hard stop still lands before it fills. An explicit `CLAUDE_CTX_BLOCK` overrides the floor. A
 window is not required — with none, the absolute bands stand. Resolution order:
-`CLAUDE_CTX_WINDOW`, then `contextGaugeWindow` in `settings.json`, then the
+`CLAUDE_CTX_WINDOW`, then `contextGaugeWindow` in `settings.json`, then
+`context_window.context_window_size` in the hook payload (Claude Code 2.1.345+;
+sent to tool, permission and Stop hooks, not UserPromptSubmit, so a band fired from it
+records the window in the session's state file and UserPromptSubmit reads that), then the
 newest `context_window_size` in `~/.claude/usage-history/<YYYY-MM>.jsonl`
 (written by `statusline/statusline.mjs`; honours `CLAUDE_USAGE_HISTORY_DIR`).
 Resolving the history source reads a 128 KB tail, so it is consulted lazily:

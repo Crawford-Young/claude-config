@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * cloud-compact.mjs — pins the auto-compact window to 200000 for every Claude model. A session runs
- * it itself, at any time (idempotent, one output line):
+ * cloud-compact.mjs — pins the auto-compact window to 200000 for every Claude model, and the effort
+ * level of the models in EFFORT_PINS where none is set. A session runs it itself, at any time (idempotent, one output line):
  *
  *   node ~/code/claude-config/scripts/cloud-compact.mjs [managedSettingsFile]
  *
@@ -38,6 +38,9 @@ export const MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 /** Owner rulings: "never past 300k"; 2026-12-17: directors compact under 200k (#489; 150000 compacted at 117k, three times in six minutes, measured 2026-12-17). */
 export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
 
+/** Unset effort is `medium` on these; the baseline is `high` (agents/ROUTING.md, user decision 2026-09-22). */
+const EFFORT_PINS = { 'claude-opus-5-6': 'high' };
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** `settings` with COMPACT_ENV merged into its env → { settings, changed }. Pure. */
@@ -62,7 +65,8 @@ export function claudeModelIds(pricesFile = PRICES_FILE) {
   return Object.keys(models).filter((id) => id.startsWith('claude-'));
 }
 
-/** `settings` with modelSettings.<id>.autoCompactWindow set for each id → { settings, changed }. Pure. */
+/** `settings` with modelSettings.<id>.autoCompactWindow set for each id, and EFFORT_PINS filled in
+ *  where the entry has no effortLevel → { settings, changed }. Pure. */
 export function mergeModelWindow(settings, ids, window = COMPACT_WINDOW) {
   if (!isObject(settings)) throw new Error('settings is not a JSON object');
   if (settings.modelSettings !== undefined && !isObject(settings.modelSettings)) {
@@ -76,8 +80,10 @@ export function mergeModelWindow(settings, ids, window = COMPACT_WINDOW) {
       throw new Error(`settings.modelSettings.${id} is not an object`);
     }
     const entry = { ...(out.modelSettings[id] ?? {}) };
-    if (entry.autoCompactWindow !== window) {
+    const effort = entry.effortLevel === undefined ? EFFORT_PINS[id] : undefined;
+    if (entry.autoCompactWindow !== window || effort) {
       entry.autoCompactWindow = window;
+      if (effort) entry.effortLevel = effort;
       out.modelSettings[id] = entry;
       changed = true;
     }
@@ -105,7 +111,7 @@ export function pinCompact(file) {
   return pin(file, mergeCompact);
 }
 
-/** Merge the per-model window into the user settings `file` → 'written' | 'unchanged'. */
+/** Merge the per-model window and effort pins into the user settings `file` → 'written' | 'unchanged'. */
 export function pinUserSettings(file, ids = claudeModelIds()) {
   return pin(file, (s) => mergeModelWindow(s, ids));
 }
