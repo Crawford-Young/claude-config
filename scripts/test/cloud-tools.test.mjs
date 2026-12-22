@@ -40,11 +40,14 @@ test('merge appends once, keeps other rules and keys, and is pure', () => {
   assert.throws(() => mergeRules({ permissions: { allow: 'x' } }), /allow is not an array/);
 });
 
-// A simplified version of Claude Code's matching: `*` is any text, spaces included, and a deny beats
-// an allow. The CLI is stricter on tabs, quoting, variables and compound commands, and looser on some
+// A simplified version of Claude Code's matching: `*` is any text, spaces included, `\*` is a literal
+// star, and a deny beats an allow. The CLI is stricter on tabs, quoting, variables and compound commands, and looser on some
 // prefixes (`LANG=C`, `timeout 30`).
 const matches = (rule, cmd) => {
-  const text = rule.slice('Bash('.length, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[\\s\\S]*');
+  const text = rule.slice('Bash('.length, -1).replace(/\\\*|[*.+?^${}()|[\]\\]/g, (m) => {
+    if (m === '*') return '[\\s\\S]*';
+    return m.length === 2 ? m : `\\${m}`;
+  });
   return new RegExp(`^${text}$`).test(cmd);
 };
 const verdict = (cmd) => {
@@ -84,8 +87,6 @@ test('nothing else that carries the merge text is allowed', () => {
     `${PUT}{repo}/pulls/5/merge ${FIELDS}`,
     `${PUT}:branch/pulls/5/merge ${FIELDS}`,
     `${PUT}zz%2Fx/pulls/5/merge ${FIELDS}`,
-    `${PUT}zz/pulls/5/merge -XDELETE ${FIELDS}`,
-    `${PUT}zz/pulls/5/merge --hostname example.com ${FIELDS}`,
     `${PUT}../pulls/5/merge ${FIELDS}`,
     `${PUT}zz/pulls/../merge ${FIELDS}`,
     `${PUT}zz/pulls/5/reviews/7/merge ${FIELDS}`,
@@ -97,6 +98,22 @@ test('nothing else that carries the merge text is allowed', () => {
     `${PUT}zz/pulls/5/merge -f merge_method=rebase`,
   ]) {
     assert.notEqual(verdict(cmd), 'allow', cmd);
+  }
+});
+
+test('a glob, a brace or a flag before the method is denied, not left to the check', () => {
+  for (const cmd of [
+    `${PUT}zz*/pulls/5/merge ${FIELDS}`,
+    `${PUT}z[z]/pulls/5/merge ${FIELDS}`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} *`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} ?-hostname*`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} ?XDELETE`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} [-]XDELETE`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} {a,b}`,
+    `${PUT}zz/pulls/5/merge -XDELETE ${FIELDS}`,
+    `${PUT}zz/pulls/5/merge --hostname example.com ${FIELDS}`,
+  ]) {
+    assert.equal(verdict(cmd), 'deny', cmd);
   }
 });
 

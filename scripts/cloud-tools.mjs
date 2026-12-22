@@ -59,8 +59,9 @@ export const ALLOW = [`Bash(${MERGE}*/pulls/*/merge -f merge_method=* -f sha=*)`
  * A `*` also matches spaces and slashes, so ALLOW alone would pass another endpoint or method that
  * carries the merge text in a field. Deny beats allow: these refuse a space or an extra path part
  * before `/merge`, an encoded path (`%2F`), query, fragment, `..`, a gh placeholder (`{branch}`,
- * `:branch`), `-X` or a long flag, and any field or flag after `merge_method`. An extra field before
- * it matches no rule, so it goes to auto mode's check. Text matching, not a boundary.
+ * `:branch`), a glob or brace anywhere (the shell expands it after the match), `-X` or a long flag,
+ * and any field or flag after `merge_method`. An extra field before it matches no rule, so it goes to
+ * auto mode's check. Text matching, not a boundary.
  */
 export const MERGE_DENY = [
   `Bash(${MERGE}* */pulls/*/merge *)`,
@@ -68,9 +69,11 @@ export const MERGE_DENY = [
   `Bash(${MERGE}*/pulls/* */merge *)`,
   `Bash(${MERGE}*/pulls/*/*/merge *)`,
   `Bash(${MERGE}*%*/merge *)`,
-  `Bash(${MERGE}*?*/merge *)`,
+  `Bash(${MERGE}*?*)`,
+  `Bash(${MERGE}*\\**)`,
+  `Bash(${MERGE}*[*)`,
   `Bash(${MERGE}*#*/merge *)`,
-  `Bash(${MERGE}*{*/merge *)`,
+  `Bash(${MERGE}*{*)`,
   `Bash(${MERGE}*:*/merge *)`,
   `Bash(${MERGE}*..*/merge *)`,
   `Bash(${MERGE}*/pulls/*/merge *-*X*)`,
