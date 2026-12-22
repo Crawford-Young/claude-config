@@ -166,8 +166,10 @@ async function playRound(p, cmd, { workspace, timeoutMs, token, errors }) {
 
   // The tree the session starts from: the parent, plus whatever a fresh checkout re-cleans (line
   // endings under the copied git config). The diff is taken against it, so it holds the session's work only.
+  // Every git call in the checkout runs under the round's env, which holds no token: the session can write
+  // the checkout's git config, and git runs commands from it (#286).
   const baseIndex = join(p.resultsDir, 'baseline.index');
-  const benv = { ...process.env, GIT_INDEX_FILE: baseIndex };
+  const benv = { ...env, GIT_INDEX_FILE: baseIndex };
   must(['git', '-C', l.checkout, 'add', '-A'], { env: benv });
   const baseline = {
     tree: must(['git', '-C', l.checkout, 'write-tree'], { env: benv }).trim(),
@@ -244,7 +246,7 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors }
   // (not ignored) files alike, and the checkout's own index stays as the session left it. Without the
   // session's replace refs, which could show the baseline as its own tree and empty the diff (#286).
   const index = join(p.resultsDir, 'scratch.index');
-  const genv = { ...process.env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: '1' };
+  const genv = { ...env, GIT_INDEX_FILE: index, GIT_NO_REPLACE_OBJECTS: '1' };
   must(['git', '-C', l.checkout, 'add', '-A'], { env: genv });
   writeFileSync(join(p.resultsDir, 'diff.patch'), must(['git', '-C', l.checkout, 'diff', '--cached', '--binary', baseline.tree], { env: genv }));
   const numstat = must(['git', '-C', l.checkout, 'diff', '--cached', '--numstat', baseline.tree], { env: genv });
@@ -256,7 +258,7 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors }
     diffStat.insertions += Number(a) || 0;
     diffStat.deletions += Number(d) || 0;
   }
-  writeFileSync(join(p.resultsDir, 'commits.txt'), git(l.checkout, ['log', '--format=%H %s', `${p.ticket.parent}..HEAD`]).out);
+  writeFileSync(join(p.resultsDir, 'commits.txt'), git(l.checkout, ['log', '--format=%H %s', `${p.ticket.parent}..HEAD`], { env }).out);
 
   const gates = [];
   for (const g of p.gates) {
@@ -281,6 +283,7 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors }
     harness: usesHarness(p.arm) ? { repo: l.harness, sha: p.ticket.harness } : null,
     tmpMapsTo: tmpMapping.mapsTo,
     workspace,
+    env,
   });
   // #374: the subagents the round's own transcripts show, beside the count claude reports.
   // #494: the agent types it spawned, so a pair run that spawned a tester is named.
@@ -290,8 +293,9 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors }
 }
 
 /** The contamination scan of one round, at capture or later: its transcripts, its diff, its gates' logs
- *  ([{name, output}]), and the `checkout` and `harness` ({repo, sha}) whose files explain what it was served. */
-function scanRound({ jsonl, diff, gates, roundRoot, checkout, harness, tmpMapsTo, workspace }) {
+ *  ([{name, output}]), and the `checkout` and `harness` ({repo, sha}) whose files explain what it was served.
+ *  git reads those under `env`; without one, under the runner's own, its tokens left out. */
+function scanRound({ jsonl, diff, gates, roundRoot, checkout, harness, tmpMapsTo, workspace, env }) {
   // Model-written code runs in the gates too, so their logs and the diff's added lines are scanned with
   // the transcripts. The round is masked (it sits under the real temp, which Git Bash can also spell /tmp).
   // What the session wrote (its tool inputs, its diff) always flags, but for a line an Edit, Write or
@@ -303,8 +307,8 @@ function scanRound({ jsonl, diff, gates, roundRoot, checkout, harness, tmpMapsTo
   const real = realClaudePaths();
   return scanContamination(sources, scanRoots({ workspace, config: real.config, globalJson: real.globalJson, temp: tmpdir() }), {
     mask: [roundRoot],
-    explains: treeExplains([checkout, ...(harness ? [harness] : [])]),
-    lineExplains: treeHasLine([checkout]),
+    explains: treeExplains([checkout, ...(harness ? [harness] : [])], env),
+    lineExplains: treeHasLine([checkout], env),
     tmp: tmpdir(),
     tmpMapsTo,
     written: ['tool inputs', 'diff.patch'],

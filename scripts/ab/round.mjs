@@ -32,13 +32,14 @@ export function must(argv, opts = {}) {
 /** A fresh repo at `dest` holding `sha` and its history only: no branch, no remote, no tags, and none
  *  of the `absent` commits (a clone would bring main, and main holds the fix). */
 export function fetchCheckout(source, sha, dest, absent = []) {
-  for (const c of checkoutSteps(source, sha, dest)) must(c);
-  const head = must(['git', '-C', dest, 'rev-parse', 'HEAD']).trim();
+  const env = childEnv(process.env);
+  for (const c of checkoutSteps(source, sha, dest)) must(c, { env });
+  const head = must(['git', '-C', dest, 'rev-parse', 'HEAD'], { env }).trim();
   if (head !== sha) throw new Error(`${dest} is at ${head}, not ${sha}`);
-  const refs = must(['git', '-C', dest, 'for-each-ref']).trim();
+  const refs = must(['git', '-C', dest, 'for-each-ref'], { env }).trim();
   if (refs) throw new Error(`${dest} has refs beyond HEAD:\n${refs}`);
   for (const s of absent) {
-    if (spawnSync('git', ['-C', dest, 'cat-file', '-e', `${s}^{commit}`]).status === 0) throw new Error(`${dest} holds ${s}: the fix would be readable`);
+    if (spawnSync('git', ['-C', dest, 'cat-file', '-e', `${s}^{commit}`], { env }).status === 0) throw new Error(`${dest} holds ${s}: the fix would be readable`);
   }
 }
 
@@ -165,11 +166,12 @@ const GREP = ['--no-replace-objects', '-c', 'grep.lineNumber=false', '-c', 'grep
 /** A predicate: does any of `trees` ([{repo, sha}]) hold the literal string anywhere (a substring of
  *  some line), at that commit? The scan asks it only of what the round served, never of what the
  *  session wrote: a tool result showing a round file that spells a real path reaches nothing, but a
- *  command that spells it is the reach. Cached. */
-export function treeExplains(trees) {
+ *  command that spells it is the reach. Cached. git runs under `env`, which holds no token: the
+ *  session could write the checkout's git config, and git runs commands from it (#286). */
+export function treeExplains(trees, env = childEnv(process.env)) {
   const seen = new Map();
   return (s) => {
-    if (!seen.has(s)) seen.set(s, trees.some(({ repo, sha }) => spawnSync('git', ['-C', repo, ...GREP, '-q', '-e', s, sha, '--']).status === 0));
+    if (!seen.has(s)) seen.set(s, trees.some(({ repo, sha }) => spawnSync('git', ['-C', repo, ...GREP, '-q', '-e', s, sha, '--'], { env }).status === 0));
     return seen.get(s);
   };
 }
@@ -179,11 +181,11 @@ export function treeExplains(trees) {
  *  prints a revision's lines bare) and one must equal it. The scan asks this of what an Edit, Write or
  *  MultiEdit wrote, a line at a time: keeping a line the checkout already holds reaches nothing. A
  *  substring never answers yes: the tree spells the live repo path inside longer lines (round 5,
- *  Major A). A line git can't take as an argument (a NUL, or too long to spawn) answers no. Cached. */
-export function treeHasLine(trees) {
+ *  Major A). A line git can't take as an argument (a NUL, or too long to spawn) answers no. Cached. `env` as in treeExplains. */
+export function treeHasLine(trees, env = childEnv(process.env)) {
   const seen = new Map();
   const holds = ({ repo, sha }, line) => {
-    const r = spawnSync('git', ['-C', repo, ...GREP, '-h', '--no-color', '-e', line, sha, '--'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync('git', ['-C', repo, ...GREP, '-h', '--no-color', '-e', line, sha, '--'], { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     return r.status === 0 && r.stdout.split('\n').some((l) => l === line || l === `${line}\r`);
   };
   return (line) => {
