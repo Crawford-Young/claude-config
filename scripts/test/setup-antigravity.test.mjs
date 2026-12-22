@@ -62,7 +62,7 @@ test('links ~/code, wires docs, strips bashrc guard, materializes Gemini-pillar 
     1,
   );
 
-  for (const name of ['clip-edit', 'yak-voice', 'visual-asset-gates', 'new-component']) {
+  for (const name of ['clip-edit', 'yak-voice', 'visual-asset-gates', 'new-component', 'agent-factory', 'qa', 'git-ops']) {
     const skillMd = join(s.home, '.agents', 'skills', name, 'SKILL.md');
     assert.ok(existsSync(skillMd), skillMd);
     assert.ok(!lstatSync(skillMd).isSymbolicLink(), `${name}/SKILL.md should be a stripped copy`);
@@ -70,6 +70,7 @@ test('links ~/code, wires docs, strips bashrc guard, materializes Gemini-pillar 
   }
   assert.ok(lstatSync(join(s.home, '.agents', 'skills', 'clip-edit', 'scripts')).isSymbolicLink());
   assert.ok(lstatSync(join(s.home, '.agents', 'skills', 'yak-voice', 'bans.md')).isSymbolicLink());
+  assert.ok(lstatSync(join(s.home, '.agents', 'skills', 'agent-factory', 'cloud-company.md')).isSymbolicLink());
   assert.ok(!existsSync(join(s.home, '.agents', 'skills', 'worktree')));
   assert.match(readFileSync(join(s.repo, 'skills', 'clip-edit', 'SKILL.md'), 'utf8'), /^disable-model-invocation:/m);
 

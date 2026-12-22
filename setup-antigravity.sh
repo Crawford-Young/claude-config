@@ -37,7 +37,7 @@ fi
 bash "$REPO/setup.sh" >/dev/null || warn "setup.sh failed"
 
 # --- 3. Materialize Gemini-pillar skills into ~/.agents/skills/ ---
-ANTIGRAVITY_SKILLS="clip-edit yak-voice visual-asset-gates new-component"
+ANTIGRAVITY_SKILLS="clip-edit yak-voice visual-asset-gates new-component agent-factory qa git-ops"
 mkdir -p "$HOME/.agents/skills"
 
 for name in $ANTIGRAVITY_SKILLS; do
