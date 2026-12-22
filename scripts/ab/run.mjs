@@ -32,14 +32,14 @@
 // needs no token.
 
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { die, git, isMain, log, parseArgs, readIfExists, workspaceRoot } from '../lib.mjs';
 import { ARMS, DEFAULT_OUT, HARNESS_PATH, RUN_COMMAND, addedLines, claudeCommand, gateVerdict, loadManifest, parseClaudeJson, planRound, readResult, samePath, scanContamination, scanRoots, selectRounds, spawnedTypes, subagentMetrics, subagentNotes, tokenHelp, tokenHow, transcriptParts, usesHarness } from './ab-lib.mjs';
-import { TOKEN_PLACEHOLDER, heldTmpMapping, must, prepareRound, probeTmpMapping, realClaudePaths, redactSecret, redactText, releaseRound, runClaude, transcriptText, treeExplains, treeHasLine } from './round.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, must, prepareRound, probeTmpMapping, realClaudePaths, redactSecret, redactText, releaseRound, runClaude, saveTranscripts, transcriptText, treeExplains, treeHasLine } from './round.mjs';
 
 const MANIFEST = join(dirname(fileURLToPath(import.meta.url)), 'manifest.json');
 
@@ -157,8 +157,8 @@ async function runRound(p, cmd, { workspace, keep, timeoutMs }) {
   if (errors.length) throw new Error(redactText([...new Set(errors)].join('\n'), token)[0]);
 }
 
-/** Build the round, run the session, capture it and write result.json. A redaction that fails goes into
- *  `errors`, so the paid round keeps its result. */
+/** Build the round, run the session, capture it and write result.json. A transcript that can't be saved
+ *  goes into `errors`, so the paid round keeps its result. */
 async function playRound(p, cmd, { workspace, timeoutMs, token, errors }) {
   const l = p.layout;
   const { env, prompt, overlay } = prepareRound(p, { workspace });
@@ -181,15 +181,14 @@ async function playRound(p, cmd, { workspace, timeoutMs, token, errors }) {
   const started = new Date();
   const c = await runClaude(cmd, p.claude.args, { cwd: l.checkout, env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: token }, input: prompt, timeoutMs });
   const wallMs = Date.now() - started.getTime();
-  const { claude, diffStat, gates, tmpMapping, contamination, contaminationExplained, subagents } = capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp });
+  const { claude, diffStat, gates, tmpMapping, contamination, contaminationExplained, unscanned, subagents } = capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors });
   // The token is redacted from every file in the results dir and the round's transcripts (runRound
-  // does it again whatever happens), and from result.json before it is written.
+  // does it again whatever happens, and reports what still fails), and from result.json before it is written.
   let tokenRedactions = 0;
   for (const dir of [p.resultsDir, join(l.config, 'projects')]) {
     try {
       tokenRedactions += redactSecret(dir, token);
     } catch (e) {
-      errors.push(e.message);
       tokenRedactions += e.redacted;
     }
   }
@@ -213,26 +212,29 @@ async function playRound(p, cmd, { workspace, timeoutMs, token, errors }) {
     tmpMapping,
     contamination,
     contaminationExplained,
+    unscanned,
     subagents,
     estimate: p.estimate,
   };
   // The final message rides in result.json (claude.result): redact it before it is written, and count it.
   const [json, inResult] = redactText(JSON.stringify(result), token);
   if (inResult) tokenRedactions++;
-  writeFileSync(join(p.resultsDir, 'result.json'), `${JSON.stringify({ ...JSON.parse(json), tokenRedactions }, null, 2)}\n`);
+  const saved = JSON.parse(json);
+  writeFileSync(join(p.resultsDir, 'result.json'), `${JSON.stringify({ ...saved, tokenRedactions }, null, 2)}\n`);
   log(`done ${p.ticket.id} ${p.arm} r${p.run}: $${claude.costUsd ?? '?'} (est. $${p.estimate.usd}), ${claude.turns ?? '?'} turns, ${Math.round(wallMs / 60_000)} min, ${diffStat.files} file(s) +${diffStat.insertions}/-${diffStat.deletions}, gates ${gates.map((g) => `${g.name}:${g.rc}`).join(' ')}`);
   const pct = (x) => (x === null ? '?' : `${Math.round(x * 1000) / 10}%`);
-  log(`subagents: ${subagents.spawned ? `${subagents.spawned} spawned on ${subagents.models.join(', ') || '?'}, ${pct(subagents.tokens.share)} of tokens, ${pct(subagents.costUsd?.share ?? null)} of cost` : 'none spawned'}`);
-  for (const n of subagents.notes) log(`note: ${n}`);
+  log(`subagents: ${subagents.spawned ? `${subagents.spawned} spawned on ${saved.subagents.models.join(', ') || '?'}, ${pct(subagents.tokens.share)} of tokens, ${pct(subagents.costUsd?.share ?? null)} of cost` : 'none spawned'}`);
+  for (const n of saved.subagents.notes) log(`note: ${n}`);
   if (contamination.length) log(`WARNING: the run reached the real ${reaches(contamination)}; grade.mjs excludes it. See ${join(p.resultsDir, 'result.json')}`);
   if (contaminationExplained.length) log(`note: ${contaminationExplained.reduce((n, x) => n + x.count, 0)} real-path mention(s) in what the round served are explained, not flagged (the round's own files spell them, or bare /tmp)`);
+  if (unscanned.length) log(`WARNING: the contamination scan could not read ${saved.unscanned.join(', ')}; grade.mjs excludes the run`);
   if (tokenRedactions) log(`WARNING: the session wrote its OAuth token out; redacted as ${TOKEN_PLACEHOLDER} in ${tokenRedactions} file(s)`);
   if (!claude.ok) log(`WARNING: claude's output was not a result (exit ${c.status}${c.timedOut ? ', timed out' : ''}); see ${join(p.resultsDir, 'claude.stderr.log')}`);
   log(`results: ${p.resultsDir}`);
 }
 
 /** After the session: its output, its diff, the gates, its transcripts and the contamination scan, written to the results dir. */
-function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp }) {
+function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp, errors }) {
   const l = p.layout;
   writeFileSync(join(p.resultsDir, 'claude.json'), c.stdout);
   writeFileSync(join(p.resultsDir, 'claude.stderr.log'), c.stderr);
@@ -267,9 +269,8 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp }) {
     log(`EXIT:${exit} ${g.name} (${g.cmd})${v.reason ? ` -> rc ${v.rc}: ${v.reason}` : ''}`);
   }
 
-  const projects = join(l.config, 'projects');
-  if (existsSync(projects)) cpSync(projects, join(p.resultsDir, 'transcripts'), { recursive: true });
-  const jsonl = transcriptText(projects);
+  const { jsonl, failed, unscanned } = saveTranscripts(join(l.config, 'projects'), join(p.resultsDir, 'transcripts'));
+  if (failed.length) errors.push(`could not save ${failed.length} transcript file(s) or folder(s): ${failed.join(', ')}`);
   const tmpMapping = heldTmpMapping(tmpBefore, probeTmp());
   const scan = scanRound({
     jsonl,
@@ -285,7 +286,7 @@ function capture(p, { env, workspace, c, baseline, tmpBefore, probeTmp }) {
   // #494: the agent types it spawned, so a pair run that spawned a tester is named.
   const metrics = { ...subagentMetrics(jsonl, claude.modelUsage), types: spawnedTypes(jsonl) };
   const subagents = { ...metrics, reportedSpawned: claude.subagentsSpawned, notes: subagentNotes(p.arm, metrics, claude.subagentsSpawned) };
-  return { claude, diffStat, gates: gates.map(({ output, ...g }) => g), tmpMapping, contamination: scan.flagged, contaminationExplained: scan.explained, subagents };
+  return { claude, diffStat, gates: gates.map(({ output, ...g }) => g), tmpMapping, contamination: scan.flagged, contaminationExplained: scan.explained, unscanned, subagents };
 }
 
 /** The contamination scan of one round, at capture or later: its transcripts, its diff, its gates' logs
@@ -338,7 +339,7 @@ function rescan(dir, { tmpMaps, manifestFile, dry }) {
   const jsonl = transcriptText(join(dir, 'transcripts'));
   const diff = readIfExists(join(dir, 'diff.patch'));
   const gates = result.gates.map(({ name }) => ({ name, output: readIfExists(join(dir, `gate-${name}.log`)) }));
-  const lacks = [...(jsonl ? [] : ['transcripts']), ...(diff === null ? ['diff.patch'] : []), ...gates.filter((g) => g.output === null).map((g) => `gate-${g.name}.log`)];
+  const lacks = [...(jsonl ? [] : ['transcripts']), ...(result.unscanned ?? []), ...(diff === null ? ['diff.patch'] : []), ...gates.filter((g) => g.output === null).map((g) => `gate-${g.name}.log`)];
   if (lacks.length) throw new Error(`${dir} lacks ${lacks.join(', ')}: the scan reads every saved piece`);
 
   const tmpMapsTo = recorded ?? tmpMaps ?? null;

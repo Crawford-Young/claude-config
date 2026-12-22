@@ -158,7 +158,8 @@ export async function releaseRound(root, keep) {
 }
 
 /** git args for a literal search of a commit in a checkout the session could write: its replace refs and
- *  grep.* config are left out (lineNumber and column are the keys that change a -F -h result). */
+ *  grep.* config are left out (lineNumber and column are the valid keys that change a -F -h result; an
+ *  invalid value fails git, which explains nothing, so the scan flags). */
 const GREP = ['--no-replace-objects', '-c', 'grep.lineNumber=false', '-c', 'grep.column=false', 'grep', '-F'];
 
 /** A predicate: does any of `trees` ([{repo, sha}]) hold the literal string anywhere (a substring of
@@ -245,8 +246,10 @@ export function redactSecret(dir, secret) {
     if (basename(f).includes(secret)) failed.push(`${f} (in its name)`);
     try {
       const s = statSync(f);
-      // A link to a folder leads out of `dir`, so it is left alone.
-      if (s.isDirectory() && !lstatSync(f).isSymbolicLink()) for (const name of readdirSync(f)) visit(join(f, name));
+      if (s.isDirectory()) {
+        if (lstatSync(f).isSymbolicLink()) failed.push(`${f} (a link to a folder, not followed)`);
+        else for (const name of readdirSync(f)) visit(join(f, name));
+      }
       if (!s.isFile()) return;
       const [text, hit] = redactText(readFileSync(f).toString('latin1'), secret);
       if (!hit) return;
@@ -261,7 +264,36 @@ export function redactSecret(dir, secret) {
   return redacted;
 }
 
-/** Every transcript line under a round's projects dir, for the contamination scan. */
+/** Copy a round's projects dir `from` to `to`, entry by entry: node's recursive cpSync aborts the process
+ *  at a folder it can't open. → `jsonl` (every transcript line, for the contamination scan), `failed` (each
+ *  entry it couldn't save, with why) and `unscanned` (those of them the scan reads, relative to `from`). */
+export function saveTranscripts(from, to) {
+  const jsonl = [];
+  const failed = [];
+  const unscanned = [];
+  const visit = (rel) => {
+    const f = join(from, rel);
+    let scanned = true;
+    try {
+      const dir = lstatSync(f).isDirectory();
+      scanned = dir || rel.endsWith('.jsonl');
+      if (dir) {
+        mkdirSync(join(to, rel), { recursive: true });
+        for (const name of readdirSync(f)) visit(join(rel, name));
+        return;
+      }
+      if (scanned) jsonl.push(readFileSync(f, 'utf8'));
+      cpSync(f, join(to, rel));
+    } catch (e) {
+      failed.push(`${f} (${e.code ?? e.message})`);
+      if (scanned) unscanned.push(rel);
+    }
+  };
+  if (existsSync(from)) visit('');
+  return { jsonl: jsonl.join('\n'), failed, unscanned };
+}
+
+/** Every transcript line under a results dir's transcripts, for a re-scan. */
 export function transcriptText(dir) {
   if (!existsSync(dir)) return '';
   return readdirSync(dir, { recursive: true })
