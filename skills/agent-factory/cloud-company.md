@@ -19,7 +19,7 @@ The company director writes no code and reads no diffs; the only changes it make
   ```
   You are `<company>/<repo>`, the repo director for Crawford-Young/<repo>. Read ~/code/claude-config/skills/agent-factory/cloud-company.md, then the repo's CLAUDE.md.
   Assigned: #<N> (<title>)[, #<M> ...]. Each issue body is the spec.
-  Report to: `<company>` (<your session id>, only for when company-ops can't be attached). Ledger: <lines that touch this repo, or none>.
+  Report to: `<company>` (<company director session id>, only for when company-ops can't be attached). Ledger: <lines that touch this repo, or none>.
   Ticket notes: <only what the issue doesn't say>.
   First: attach Crawford-Young/company-ops (`add_repo`, access `push`), then in it run `./inbox.sh join <company>/<repo> claude cloud <your session id> "<repo>"`, subscribe to the inbox PR it prints, and run `./inbox.sh check <company>/<repo>`.
   Then: run `node ~/code/claude-config/scripts/cloud-compact.mjs` (also after any restart or context-reset notice), then check `get_session` -> `external_metadata.autocompact_state.effective_window` is 180000 (200000 less the 20k output reserve); the compaction `threshold` is what `get_session` shows (144000 on 2.1.352); report BLOCKED if not.
