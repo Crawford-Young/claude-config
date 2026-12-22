@@ -30,7 +30,7 @@ claude-config is public, so a session that didn't attach it still gets a read-on
 4. Installs what the attached repos need: `just`, Godot 4.7.1 when a games repo is attached, and Git LFS objects (a cloud clone leaves pointer stubs).
 5. Wires `context-gauge` and `subagent-budget` (with the cloud bands) and the `cloud-stop-guard` Stop hook into each checkout's `.claude/settings.json`, untracked or tracked (`scripts/cloud-hooks.mjs`, section 6).
 6. Merges `autoCompactWindow` 200000 (and Opus 5.6 `effortLevel` `high` when unset) into `~/.claude/settings.json` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000` into `/etc/claude-code/managed-settings.json` (`scripts/cloud-compact.mjs`, section 6).
-7. Appends to `~/.claude/settings.json` deny rules for connector tools no coding session uses, and one allow rule for merging a pull request in a Crawford-Young repo, so auto mode's check doesn't refuse it, with deny rules for look-alike commands the wildcard would let through (`scripts/cloud-tools.mjs`; owner ruling 2026-12-22).
+7. Appends to `~/.claude/settings.json` deny rules for connector tools no coding session uses, and one allow rule for `merge-pr`, so auto mode's check doesn't refuse a merge (`scripts/cloud-tools.mjs`; owner ruling 2026-12-22). `merge-pr` is a copy of `scripts/merge-pr.sh` in `/usr/local/bin`; it checks its arguments and can only merge a pull request in a Crawford-Young repo.
 
 It takes about 7 s with all 15 repos attached and never fails the session: each step warns and moves on.
 

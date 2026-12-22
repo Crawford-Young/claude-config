@@ -8,8 +8,7 @@
  * 58.8k tokens for a director on 2026-12-18. A denied tool is dropped from the tool list of a session
  * that starts afterwards. A live session keeps the definitions it already loaded, so its cache holds.
  *
- * It also adds one permissions.allow rule (ALLOW, below) so a session can merge a pull request, and
- * deny rules for commands that only look like that merge (MERGE_DENY).
+ * It also adds one permissions.allow rule (ALLOW, below) so a session can merge a pull request.
  *
  * Merges: rules already present (the owner's own included) stay; ours are appended once.
  */
@@ -45,46 +44,18 @@ export const DENY = [
   ].map((t) => REMOTE + t),
 ];
 
-const MERGE = 'gh api -X PUT repos/Crawford-Young/';
-
 /**
  * Owner ruling 2026-12-22 ("let cloud sessions merge freely"): auto mode's check had refused green,
- * reviewed merges. The rule matches the command as text, so only this spelling counts
- * (cloud-company.md, "Merge it yourself"). With it, the review and CI steps there are what stands
- * between a bad change and `main`.
+ * reviewed merges. The rule allows `merge-pr` (scripts/merge-pr.sh) and not the `gh api` command: a
+ * rule matches text before the shell expands it, so a wildcard there let other flags and endpoints
+ * through, while the script checks the arguments it receives. With it, the review and CI steps in
+ * cloud-company.md ("Merge it yourself") are what stands between a bad change and `main`.
  */
-export const ALLOW = [`Bash(${MERGE}*/pulls/*/merge -f merge_method=* -f sha=*)`];
-
-/**
- * A `*` also matches spaces and slashes, so ALLOW alone would pass another endpoint or method that
- * carries the merge text in a field. Deny beats allow: these refuse a space or an extra path part
- * before `/merge`, an encoded path (`%2F`), query, fragment, `..`, a gh placeholder (`{branch}`,
- * `:branch`), a glob or brace anywhere (the shell expands it after the match), `-X` or a long flag,
- * and any field or flag after `merge_method`. An extra field before it matches no rule, so it goes to
- * auto mode's check. Text matching, not a boundary.
- */
-export const MERGE_DENY = [
-  `Bash(${MERGE}* */pulls/*/merge *)`,
-  `Bash(${MERGE}*/*/pulls/*/merge *)`,
-  `Bash(${MERGE}*/pulls/* */merge *)`,
-  `Bash(${MERGE}*/pulls/*/*/merge *)`,
-  `Bash(${MERGE}*%*/merge *)`,
-  `Bash(${MERGE}*?*)`,
-  `Bash(${MERGE}*\\**)`,
-  `Bash(${MERGE}*[*)`,
-  `Bash(${MERGE}*#*/merge *)`,
-  `Bash(${MERGE}*{*)`,
-  `Bash(${MERGE}*:*/merge *)`,
-  `Bash(${MERGE}*..*/merge *)`,
-  `Bash(${MERGE}*/pulls/*/merge *-*X*)`,
-  `Bash(${MERGE}*/pulls/*/merge *--*)`,
-  `Bash(${MERGE}*/merge -f merge_method=* -* -f sha=*)`,
-  `Bash(${MERGE}*/merge -f merge_method=* -f sha=* -*)`,
-];
+export const ALLOW = ['Bash(merge-pr *)'];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-const RULES = { deny: [...DENY, ...MERGE_DENY], allow: ALLOW };
+const RULES = { deny: DENY, allow: ALLOW };
 
 /** `settings` with the deny and allow rules appended to permissions → { settings, changed }. Pure. */
 export function mergeRules(settings, rules = RULES) {
