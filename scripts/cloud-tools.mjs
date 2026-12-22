@@ -44,18 +44,36 @@ export const DENY = [
   ].map((t) => REMOTE + t),
 ];
 
+const MERGE = 'gh api -X PUT repos/Crawford-Young/';
+
 /**
  * Owner ruling 2026-12-22 ("let cloud sessions merge freely"): auto mode's check had refused green,
- * reviewed merges. An allow rule matches the command as text, so only this spelling counts
- * (cloud-company.md, "Merge it yourself"), and it names only a merge in the owner's repos. With it,
- * the review and CI steps there are what stands between a bad change and `main`.
+ * reviewed merges. The rule matches the command as text, so only this spelling counts
+ * (cloud-company.md, "Merge it yourself"). With it, the review and CI steps there are what stands
+ * between a bad change and `main`.
  */
-export const ALLOW = ['Bash(gh api -X PUT repos/Crawford-Young/*/pulls/*/merge *)'];
+export const ALLOW = [`Bash(${MERGE}*/pulls/*/merge -f merge_method=* -f sha=*)`];
+
+/**
+ * A `*` also matches spaces and slashes, so ALLOW alone would pass another endpoint or method that
+ * carries the merge text in a field. Deny beats allow: these refuse a space or an extra path part
+ * before `/merge`, and a second `-X` or any long flag after it. Text matching, not a boundary.
+ */
+export const MERGE_DENY = [
+  `Bash(${MERGE}* */pulls/*/merge *)`,
+  `Bash(${MERGE}*/*/pulls/*/merge *)`,
+  `Bash(${MERGE}*/pulls/* */merge *)`,
+  `Bash(${MERGE}*/pulls/*/*/merge *)`,
+  `Bash(${MERGE}*/pulls/*/merge *-*X*)`,
+  `Bash(${MERGE}*/pulls/*/merge *--*)`,
+];
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** `settings` with DENY and ALLOW appended to permissions → { settings, changed }. Pure. */
-export function mergeRules(settings, rules = { deny: DENY, allow: ALLOW }) {
+const RULES = { deny: [...DENY, ...MERGE_DENY], allow: ALLOW };
+
+/** `settings` with the deny and allow rules appended to permissions → { settings, changed }. Pure. */
+export function mergeRules(settings, rules = RULES) {
   if (!isObject(settings)) throw new Error('settings is not a JSON object');
   if (settings.permissions !== undefined && !isObject(settings.permissions)) {
     throw new Error('settings.permissions is not an object');
@@ -92,5 +110,5 @@ if (isMain(import.meta.url)) {
   } catch (err) {
     result = `skipped (${err.message})`;
   }
-  console.log(`cloud-tools: ${DENY.length} deny, ${ALLOW.length} allow: ${result} ${file}`);
+  console.log(`cloud-tools: ${RULES.deny.length} deny, ${RULES.allow.length} allow: ${result} ${file}`);
 }
