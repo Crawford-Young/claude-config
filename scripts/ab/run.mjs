@@ -4,7 +4,7 @@
 //
 //   node scripts/ab/run.mjs --dry-run [--only <ticket>] [--arm bare|current|solo|unit|pair] [--run <n>] [--out <dir>] [--manifest <file>]
 //   node scripts/ab/run.mjs --only <ticket> --arm <bare|current|solo|unit|pair> --run <n> [--keep] [--out <dir>] [--manifest <file>] [--timeout-min 120]
-//   node scripts/ab/run.mjs --rescan <results dir> [--tmp-maps round|real] [--manifest <file>]
+//   node scripts/ab/run.mjs --rescan <results dir> [--tmp-maps round|real] [--dry-run] [--manifest <file>]
 //
 // Auth: a live run refuses to start without CLAUDE_CODE_OAUTH_TOKEN, and never copies your login.
 // Create a token once with `claude setup-token`, then run each cleared round from your own PowerShell
@@ -28,10 +28,11 @@
 // transcripts and the round dir is removed (--keep retains it). A live run takes exactly one round, so
 // each is cleared on its own; --dry-run prints the commands, paths and estimate and touches nothing.
 // --rescan runs today's contamination scan over a finished round's results dir and rewrites the
-// contamination fields of its result.json; it runs no model and needs no token.
+// contamination fields of its result.json, keeping the old ones under `rescans`; it runs no model and
+// needs no token.
 
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,7 +91,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.rescan) {
     try {
-      return rescan(String(args.rescan), { tmpMaps: args['tmp-maps'], manifestFile: args.manifest });
+      return rescan(String(args.rescan), { tmpMaps: args['tmp-maps'], manifestFile: args.manifest, dry: Boolean(args['dry-run']) });
     } catch (e) {
       die(e.message);
     }
@@ -301,14 +302,16 @@ function scanRound({ jsonl, diff, gates, roundRoot, checkout, harness, tmpMapsTo
 
 /** Scan a finished round again from its results dir and rewrite result.json's contamination fields. The
  *  round's checkouts are gone, so the workspace's own repos answer for them at the recorded commits.
- *  Throws, writing nothing, when anything the scan reads is missing. `tmpMaps` is the /tmp mapping of a
- *  result that records none (before #290). */
-function rescan(dir, { tmpMaps, manifestFile }) {
+ *  `rescans` keeps what each re-scan replaced and the paths it went by. Throws, writing nothing, when
+ *  anything the scan reads is missing. `tmpMaps` is the /tmp mapping of a result that records none (before
+ *  #290) or whose probe got no answer. */
+function rescan(dir, { tmpMaps, manifestFile, dry }) {
   const file = join(dir, 'result.json');
   const result = readResult(file);
   if (!result) throw new Error(`no readable result.json in ${dir}`);
-  if (result.tmpMapping && tmpMaps !== undefined) throw new Error(`${file} already records its /tmp mapping (${result.tmpMapping.mapsTo}): drop --tmp-maps`);
-  if (!result.tmpMapping && !['round', 'real'].includes(tmpMaps)) throw new Error(`${file} records no /tmp mapping: say where the session's Git Bash put /tmp with --tmp-maps round (the round's own tmp) or --tmp-maps real (the real temp)`);
+  const recorded = result.tmpMapping?.mapsTo ?? null;
+  if (recorded && tmpMaps !== undefined) throw new Error(`${file} already records its /tmp mapping (${recorded}): drop --tmp-maps`);
+  if (!['round', 'real'].includes(tmpMaps) && (!result.tmpMapping || tmpMaps !== undefined)) throw new Error(`${file} records no /tmp mapping: say where the session's Git Bash put /tmp with --tmp-maps round (the round's own tmp) or --tmp-maps real (the real temp)`);
   // The real paths come from this shell's env, so it has to be the round's: same machine, user and temp.
   const root = String(result.roundRoot);
   if (!samePath(join(tmpdir(), 'ab', root.split(/[\\/]/).pop()), root)) throw new Error(`the round ran in ${root}, which is not under this shell's temp (${tmpdir()}): re-scan from the machine and shell the round ran from`);
@@ -327,12 +330,15 @@ function rescan(dir, { tmpMaps, manifestFile }) {
   const lacks = [...(jsonl ? [] : ['transcripts']), ...(diff === null ? ['diff.patch'] : []), ...gates.filter((g) => g.output === null).map((g) => `gate-${g.name}.log`)];
   if (lacks.length) throw new Error(`${dir} lacks ${lacks.join(', ')}: the scan reads every saved piece`);
 
-  const scan = scanRound({ jsonl, diff, gates, roundRoot: root, checkout, harness, tmpMapsTo: result.tmpMapping ? result.tmpMapping.mapsTo : tmpMaps, workspace });
+  const tmpMapsTo = recorded ?? tmpMaps ?? null;
+  const scan = scanRound({ jsonl, diff, gates, roundRoot: root, checkout, harness, tmpMapsTo, workspace });
   const now = { contamination: scan.flagged, contaminationExplained: scan.explained };
-  writeFileSync(file, `${JSON.stringify({ ...result, ...now }, null, 2)}\n`);
-  for (const [field, found] of Object.entries(now)) {
-    const was = result[field] ?? [];
-    log(`${field}: ${JSON.stringify(was) === JSON.stringify(found) ? 'unchanged' : `${reaches(was) || 'none'} -> ${reaches(found) || 'none'}`}`);
-  }
+  const was = { contamination: result.contamination ?? [], contaminationExplained: result.contaminationExplained ?? [] };
+  const same = (field) => JSON.stringify(was[field]) === JSON.stringify(now[field]);
+  for (const field of Object.keys(now)) log(`${field}: ${same(field) ? 'unchanged' : `${reaches(was[field]) || 'none'} -> ${reaches(now[field]) || 'none'}`}`);
+  if (dry || Object.keys(now).every(same)) return log(`re-scanned ${file}; nothing written`);
+  const rescans = [...(result.rescans ?? []), { at: new Date().toISOString(), workspace, ...realClaudePaths(), temp: tmpdir(), tmpMapsTo, ...was }];
+  writeFileSync(`${file}.tmp`, `${JSON.stringify({ ...result, ...now, rescans }, null, 2)}\n`);
+  renameSync(`${file}.tmp`, file);
   log(`re-scanned ${file}`);
 }

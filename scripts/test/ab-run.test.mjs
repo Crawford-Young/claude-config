@@ -546,7 +546,8 @@ test('M5 / Major 2 / round 6 A+B: a path the round served (a Read of hooks/READM
 test("#290: each result records where the round env's Git Bash puts /tmp, or why the probe got no answer", () => {
   for (const arm of ARMS3) {
     const m = fx[arm].result.tmpMapping;
-    assert.deepEqual(Object.keys(m), ['mapsTo', 'path', 'error'], arm);
+    assert.deepEqual(Object.keys(m), ['mapsTo', 'path', 'error', 'probes'], arm);
+    assert.equal(m.probes.length, 2, `${arm}: asked before the session and after the gates`);
     if (process.platform === 'win32') assert.ok(['round', 'real', 'other'].includes(m.mapsTo), m.error);
     else assert.deepEqual([m.mapsTo, m.path, /bash\.exe.*ENOENT/.test(m.error)], [null, null, true], `${arm}: ${m.error}`);
   }
@@ -570,18 +571,23 @@ test('#290: a re-scan of a finished round, its checkout gone, finds what the rou
     const { dir, read } = savedRound(from, (r) => ({ ...r, contamination: [], contaminationExplained: [] }));
     const r = rescan(dir);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(read(), result, arm);
+    const { rescans, ...fields } = read();
+    assert.deepEqual(fields, result, arm);
+    // What it replaced, and the paths it went by, stay in the file.
+    const [{ at, workspace, config, globalJson, ...trace }] = rescans;
+    assert.ok(Date.parse(at) && workspace && config && globalJson, arm);
+    assert.deepEqual(trace, { temp: realTemp, tmpMapsTo: null, contamination: [], contaminationExplained: [] }, arm);
     assert.match(r.stdout, /contamination: none -> workspace \(3x in tool inputs\), config \(1x in tool inputs\)/);
     assert.match(r.stdout, /contaminationExplained: none -> workspace \(1x in transcripts\)/);
-    // Again, on the corrected file: nothing to change.
+    // Again, on the corrected file: nothing to change, nothing written.
     assert.match(rescan(dir).stdout, /contamination: unchanged/);
-    assert.deepEqual(read(), result, arm);
+    assert.deepEqual(read(), { ...result, rescans }, arm);
   }
 });
 
 /** A round as round 2 left it: Windows paths, no recorded mapping, the session's own /tmp files flagged. */
 const windowsRound = (edit = (r) => r) => {
-  const saved = savedRound(fx.bare.dir, ({ tmpMapping, ...r }) => edit({ ...r, roundRoot: 'C:\\T\\ab\\r1d', contamination: [{ source: 'tool inputs', label: 'temp', count: 2, paths: ['/tmp/red.txt'] }] }));
+  const saved = savedRound(fx.bare.dir, ({ tmpMapping, ...r }) => edit({ ...r, roundRoot: 'C:\\T\\ab\\r1d', contamination: [{ source: 'tool inputs', label: 'temp', count: 2, paths: ['/tmp/red.txt'] }], contaminationExplained: [] }));
   put(join(saved.dir, 'diff.patch'), '');
   for (const g of ['test', 'shrunk']) put(join(saved.dir, `gate-${g}.log`), 'ok\n');
   put(join(saved.dir, 'transcripts', 'k', 's.jsonl'), `${JSON.stringify({ message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'node x > /tmp/red.txt; cat /tmp/red.txt' } }] } })}\n`);
@@ -593,15 +599,29 @@ test("#290: a result with no recorded mapping is re-scanned under the one it is 
   const before = read();
   assert.match(rescan(dir, ['--tmp-maps', 'real'], 'C:\\T').stdout, /contamination: unchanged/);
   assert.deepEqual(read().contamination, before.contamination);
+  // --dry-run prints the change and writes nothing.
+  assert.match(rescan(dir, ['--tmp-maps', 'round', '--dry-run'], 'C:\\T').stdout, /contamination: temp \(2x in tool inputs\) -> none/);
+  assert.deepEqual(read(), before);
   const r = rescan(dir, ['--tmp-maps', 'round'], 'C:\\T');
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /contamination: temp \(2x in tool inputs\) -> none/);
-  assert.deepEqual(read(), { ...before, contamination: [], contaminationExplained: [] });
+  const { rescans, ...fields } = read();
+  assert.deepEqual(fields, { ...before, contamination: [], contaminationExplained: [] });
+  assert.deepEqual(rescans.map((x) => [x.tmpMapsTo, x.contamination]), [['round', before.contamination]]);
 
   // A recorded mapping is what the re-scan reads.
-  const recorded = windowsRound((x) => ({ ...x, tmpMapping: { mapsTo: 'round', path: 'C:\\T\\ab\\r1d\\tmp', error: null } }));
-  assert.equal(rescan(recorded.dir, [], 'C:\\T').status, 0);
-  assert.deepEqual(recorded.read().contamination, []);
+  const recorded = (mapsTo) => windowsRound((x) => ({ ...x, tmpMapping: { mapsTo } }));
+  for (const [mapsTo, args, left] of [
+    ['round', [], []],
+    ['real', [], before.contamination],
+    [null, [], before.contamination],
+    // A probe that got no answer can be told the mapping afterwards.
+    [null, ['--tmp-maps', 'round'], []],
+  ]) {
+    const saved = recorded(mapsTo);
+    assert.equal(rescan(saved.dir, args, 'C:\\T').status, 0, String(mapsTo));
+    assert.deepEqual(saved.read().contamination, left, String(mapsTo));
+  }
 });
 
 test('#290: a re-scan that lacks something it needs refuses, names it and leaves result.json alone', () => {
@@ -615,7 +635,7 @@ test('#290: a re-scan that lacks something it needs refuses, names it and leaves
   };
   refuses(windowsRound(), [], /records no \/tmp mapping.*--tmp-maps/);
   refuses(windowsRound(), ['--tmp-maps', 'elsewhere'], /--tmp-maps/);
-  refuses(savedRound(fx.bare.dir), round, /already records/, realTemp);
+  refuses(windowsRound((r) => ({ ...r, tmpMapping: { mapsTo: 'real' } })), round, /already records/);
   refuses(windowsRound(), round, /C:\\T\\ab\\r1d.*temp/, realTemp);
   refuses(windowsRound((r) => ({ ...r, ticket: 'gone-1' })), round, /gone-1/);
   refuses(windowsRound((r) => ({ ...r, parent: 'd'.repeat(40) })), round, /d{40}/);

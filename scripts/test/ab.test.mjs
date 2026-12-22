@@ -763,10 +763,10 @@ test('#290: probeTmpMapping asks the Git Bash beside git, under the round env, w
 
 test('#290: /tmp counts as the round only when the probes before the session and after the gates both say so', () => {
   const at = (mapsTo) => ({ mapsTo, path: mapsTo, error: null });
-  assert.deepEqual(heldTmpMapping(at('round'), at('round')), at('round'));
+  assert.deepEqual(heldTmpMapping(at('round'), at('round')), { ...at('round'), probes: ['round', 'round'] });
   for (const other of ['real', 'other', null]) {
-    assert.deepEqual(heldTmpMapping(at('round'), at(other)), at(other));
-    assert.deepEqual(heldTmpMapping(at(other), at('round')), at(other));
+    assert.deepEqual(heldTmpMapping(at('round'), at(other)), { ...at(other), probes: ['round', other] });
+    assert.deepEqual(heldTmpMapping(at(other), at('round')), { ...at(other), probes: [other, 'round'] });
   }
 });
 
