@@ -107,3 +107,27 @@ test('mergeModelWindow rejects non-object settings and model entries', () => {
   assert.throws(() => mergeModelWindow([], ['a']), /settings is not a JSON object/);
   assert.throws(() => mergeModelWindow({ modelSettings: { a: 5 } }, ['a']), /modelSettings\.a is not an object/);
 });
+
+test('the merge pins effortLevel high for Opus 5.6 only (#529)', () => {
+  const { settings, changed } = mergeModelWindow({}, ['claude-opus-5-6', 'claude-sonnet-5-6']);
+  assert.ok(changed);
+  assert.deepEqual(settings.modelSettings, {
+    'claude-opus-5-6': { autoCompactWindow: 200000, effortLevel: 'high' },
+    'claude-sonnet-5-6': { autoCompactWindow: 200000 },
+  });
+  // A window already pinned still gets the missing effort.
+  const pinned = { modelSettings: { 'claude-opus-5-6': { autoCompactWindow: 200000 } } };
+  const added = mergeModelWindow(pinned, ['claude-opus-5-6']);
+  assert.ok(added.changed);
+  assert.equal(added.settings.modelSettings['claude-opus-5-6'].effortLevel, 'high');
+  assert.equal(mergeModelWindow(added.settings, ['claude-opus-5-6']).changed, false);
+});
+
+test('CLI keeps an effortLevel the user already set (#529)', () => {
+  const user = join(tempDir('cloud-compact-user-'), 'settings.json');
+  writeFileSync(user, JSON.stringify({ modelSettings: { 'claude-opus-5-6': { effortLevel: 'medium' } } }));
+  const r = run(join(tempDir('cloud-compact-'), 'managed-settings.json'), user);
+  assert.equal(r.status, 0, r.stderr);
+  const got = JSON.parse(readFileSync(user, 'utf8'));
+  assert.deepEqual(got.modelSettings['claude-opus-5-6'], { effortLevel: 'medium', autoCompactWindow: 200000 });
+});

@@ -20,10 +20,14 @@
 // source that answers (see `contextWindow`):
 //   1. CLAUDE_CTX_WINDOW env
 //   2. `contextGaugeWindow` in ~/.claude/settings.json
-//   3. `context_window_size` in ~/.claude/usage-history/<YYYY-MM>.jsonl
+//   3. `context_window.context_window_size` in the hook payload (Claude Code
+//      2.1.345+). The changelog and hooks docs list it for tool, permission and
+//      Stop hooks, not UserPromptSubmit, so a band fired from it records the
+//      window in the state file, which UserPromptSubmit reads next.
+//   4. `context_window_size` in ~/.claude/usage-history/<YYYY-MM>.jsonl
 //      (statusline/statusline.mjs writes it). Resolving this reads a 128 KB
 //      tail, so it is consulted lazily: only once tokens reach a band line.
-//   4. nothing: the bands stand as they are. No window is required.
+//   5. nothing: the bands stand as they are. No window is required.
 //
 // Two triggers share ~/.claude/context-gauge/<sid>.json, so each band fires
 // once per session across both (parallel calls decide under _hooklib's withClaim,
@@ -117,11 +121,15 @@ export function historyWindow(dir, sessionId, env = process.env) {
   }
 }
 
+/** The window Claude Code put in the hook payload, or null. */
+const payloadWindow = (payload) => positive(payload?.context_window?.context_window_size);
+
 /** The live context window in tokens, or null when no source can say. */
-export function contextWindow({ dir = claudeDir, env = process.env, sessionId, skipHistory = false } = {}) {
+export function contextWindow({ dir = claudeDir, env = process.env, payload, sessionId, skipHistory = false } = {}) {
   return (
     positive(env.CLAUDE_CTX_WINDOW) ??
     settingsWindow(dir) ??
+    payloadWindow(payload) ??
     (skipHistory ? null : historyWindow(dir, sessionId, env))
   );
 }
@@ -216,15 +224,28 @@ function prune(now) {
 /** Record `band` as fired → true when this call is the one to announce it. The re-read and
  *  write run under withClaim, so parallel PostToolUse calls crossing a band together
  *  announce it once (#139); a call that finds the claim held skips the note, and the next
- *  call retries it. */
-function claimBand(sid, band, tokens) {
+ *  call retries it. `window` is the payload's, kept for UserPromptSubmit, which gets none:
+ *  without it that trigger would read a floored band as ok and re-arm it every turn. */
+function claimBand(sid, band, tokens, window) {
   const claimed = withClaim(stateFile(sid), () => {
     const state = readState(sid);
     if (!shouldFire(band, state) || (band === 'block' && state.bypass)) return false;
-    writeState(sid, { ...state, fired: band, lastTokens: tokens });
+    writeState(sid, { ...state, fired: band, lastTokens: tokens, ...(window && { window }) });
     return true;
   });
   return claimed === true;
+}
+
+/** Keep a fired band's recorded window current: a model switch changes it without firing a band,
+ *  and UserPromptSubmit would then block on the old one. A held claim retries on the next call. */
+function refreshWindow(sid, window) {
+  const stale = (s) => s?.fired && s.window !== window;
+  if (!window || !stale(readState(sid))) return;
+  withClaim(stateFile(sid), () => {
+    const state = readState(sid);
+    if (stale(state)) writeState(sid, { ...state, window });
+    return true;
+  });
 }
 
 /** UserPromptSubmit's block record (plus `extra`, e.g. the CONTEXT OK bypass), re-read and
@@ -321,13 +342,13 @@ export function main(payload) {
 
   // The 128 KB usage-history tail is the expensive window source, so it is read
   // only once tokens reach a band line. Assumption: a window known only from
-  // history and under ~160k is not floored until 150k (CLAUDE_CTX_WINDOW and
-  // settings floor at any token count).
-  let window = contextWindow({ sessionId: payload?.session_id, skipHistory: true });
+  // history and under ~160k is not floored until 150k (CLAUDE_CTX_WINDOW,
+  // settings, the payload and a window recorded from it floor at any token count).
+  let window = contextWindow({ payload, skipHistory: true }) ?? positive(readState(sid)?.window);
   let t = thresholds(window);
   let band = classify(tokens, t);
   if (band !== 'ok' && window == null) {
-    window = contextWindow({ sessionId: payload?.session_id });
+    window = contextWindow({ payload, sessionId: payload?.session_id });
     t = thresholds(window);
     band = classify(tokens, t);
   }
@@ -345,13 +366,14 @@ export function main(payload) {
     return;
   }
 
+  refreshWindow(sid, payloadWindow(payload));
   const state = readState(sid);
 
   if (band === 'block') {
     const bypassed = state.bypass || /\bCONTEXT OK\b/.test(prompt);
     if (post) {
       // A tool that already ran can't be blocked: announce once.
-      if (!state.bypass && shouldFire('block', state) && claimBand(sid, 'block', tokens)) {
+      if (!state.bypass && shouldFire('block', state) && claimBand(sid, 'block', tokens, payloadWindow(payload))) {
         announce(blockText(tokens, t, floored), true);
       }
       return;
@@ -365,7 +387,7 @@ export function main(payload) {
     return;
   }
 
-  if (!shouldFire(band, state) || !claimBand(sid, band, tokens)) return;
+  if (!shouldFire(band, state) || !claimBand(sid, band, tokens, payloadWindow(payload))) return;
   announce(band === 'warn' ? warnText(tokens, t, floored) : nudgeText(tokens, t, floored), post);
 }
 

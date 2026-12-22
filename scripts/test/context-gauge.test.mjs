@@ -134,6 +134,29 @@ test('CLAUDE_CTX_WINDOW overrides every other source', () => {
   assert.equal(contextWindow({ dir, env: { CLAUDE_CTX_WINDOW: 'nope' } }), 500_000);
 });
 
+// The window Claude Code puts in a hook payload (2.1.345+).
+const payloadWindow = (context_window_size) => ({ context_window: { context_window_size } });
+
+test('the hook payload window beats the history log (#526)', () => {
+  const { dir } = claudeHome({ history: sample('s', 200_000) });
+  assert.equal(contextWindow({ dir, env: {}, payload: payloadWindow(1_000_000) }), 1_000_000);
+  assert.equal(contextWindow({ dir, env: {}, payload: payloadWindow(1_000_000), skipHistory: true }), 1_000_000);
+});
+
+test('CLAUDE_CTX_WINDOW and contextGaugeWindow override the payload window (#526)', () => {
+  const { dir } = claudeHome({ settings: JSON.stringify({ contextGaugeWindow: 500_000 }) });
+  const payload = payloadWindow(1_000_000);
+  assert.equal(contextWindow({ dir, env: { CLAUDE_CTX_WINDOW: '300000' }, payload }), 300_000);
+  assert.equal(contextWindow({ dir, env: {}, payload }), 500_000);
+});
+
+test('a payload without a usable window falls back to the history log (#526)', () => {
+  const { dir } = claudeHome({ history: sample('s', 200_000) });
+  for (const payload of [undefined, {}, { context_window: null }, payloadWindow('junk'), payloadWindow(0)]) {
+    assert.equal(contextWindow({ dir, env: {}, payload }), 200_000);
+  }
+});
+
 test('CLAUDE_USAGE_HISTORY_DIR relocates the log, as it does for the statusline', () => {
   const { dir } = claudeHome({});
   const alt = tempDir('ctxgauge-hist-');
@@ -355,6 +378,33 @@ test('PostToolUse emits additionalContext JSON per band and exits 0', () => {
   assert.match(JSON.parse(blockRun.stdout).hookSpecificOutput.additionalContext, /260k.*\/exit/s);
 
   assert.equal(runPost(line(usage(0, 100_000)), { window: null }).stdout.trim(), '');
+});
+
+test('PostToolUse floors the bands on the payload window (#526)', () => {
+  const r = runPost(line(usage(0, 96_000)), { window: null }, payloadWindow(100_000));
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /96k.*100k window/s);
+});
+
+test('a band floored by the payload window holds on UserPromptSubmit, whose payload has none (#526)', () => {
+  const home = sharedHome();
+  const post = (n) => runPost(line(usage(0, n)), { home }, payloadWindow(200_000)).stdout.trim();
+  assert.match(post(130_000), /nudge/);
+  assert.equal(runHook('go on', line(usage(0, 131_000)), { home }).stdout.trim(), '');
+  assert.equal(post(132_000), '', 'the prompt between must not re-arm the nudge');
+  assert.equal(runHook('go on', line(usage(0, 190_000)), { home }).code, 2, 'blocks at 188k, not 250k');
+  // A real drop still re-arms.
+  assert.equal(runHook('go on', line(usage(0, 20_000)), { home }).stdout.trim(), '');
+  assert.match(post(130_000), /nudge/);
+});
+
+test('a model switch updates the recorded window even when no band fires (#526)', () => {
+  const home = sharedHome();
+  const post = (n, w) => runPost(line(usage(0, n)), { home }, payloadWindow(w)).stdout.trim();
+  assert.match(post(160_000, 200_000), /warn/);
+  assert.equal(post(190_000, 1_000_000), '');
+  assert.equal(runHook('go on', line(usage(0, 190_000)), { home }).code, 0, 'a 1M window does not block at 190k');
+  assert.match(post(190_000, 200_000), /188k/);
+  assert.equal(runHook('go on', line(usage(0, 190_000)), { home }).code, 2, 'and back: 200k blocks at 188k');
 });
 
 test('a tool-call payload without hook_event_name is treated as PostToolUse, never blocked', () => {

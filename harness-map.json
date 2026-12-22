@@ -654,7 +654,7 @@
    "kind": "script",
    "label": "cloud-compact.mjs",
    "file": "scripts/cloud-compact.mjs",
-   "summary": "Run by setup-cloud.sh step 6 and by any session itself (owner ruling 2026-12-17): merges modelSettings.<id>.autoCompactWindow=200000 for every claude-* id in prices.json into ~/.claude/settings.json (a live session reads it), plus CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 into /etc/claude-code/managed-settings.json, whose value reaches the process env.",
+   "summary": "Run by setup-cloud.sh step 6 and by any session itself (owner ruling 2026-12-17): merges modelSettings.<id>.autoCompactWindow=200000 for every claude-* id in prices.json into ~/.claude/settings.json (a live session reads it) and Opus 5.6 effortLevel=high where unset, plus CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000 into /etc/claude-code/managed-settings.json, whose value reaches the process env.",
    "rules": [
     "Merges, never overwrites; a rerun writes nothing",
     "Malformed JSON is left alone with a warning, exit 0"
