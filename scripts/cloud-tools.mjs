@@ -8,6 +8,8 @@
  * 58.8k tokens for a director on 2026-12-18. A denied tool is dropped from the tool list of a session
  * that starts afterwards. A live session keeps the definitions it already loaded, so its cache holds.
  *
+ * It also adds one permissions.allow rule (ALLOW, below) so a session can merge a pull request.
+ *
  * Merges: rules already present (the owner's own included) stay; ours are appended once.
  */
 
@@ -42,25 +44,41 @@ export const DENY = [
   ].map((t) => REMOTE + t),
 ];
 
+/**
+ * Owner ruling 2026-12-22 ("let cloud sessions merge freely"): auto mode's check had refused green,
+ * reviewed merges. The rule allows `merge-pr` (scripts/merge-pr.sh) and not the `gh api` command: a
+ * rule matches text before the shell expands it, so a wildcard there let other flags and endpoints
+ * through, while the script checks the arguments it receives. With it, the review and CI steps in
+ * cloud-company.md ("Merge it yourself") are what stands between a bad change and `main`.
+ */
+export const ALLOW = ['Bash(merge-pr *)'];
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** `settings` with DENY appended to permissions.deny → { settings, changed }. Pure. */
-export function mergeDeny(settings, deny = DENY) {
+const RULES = { deny: DENY, allow: ALLOW };
+
+/** `settings` with the deny and allow rules appended to permissions → { settings, changed }. Pure. */
+export function mergeRules(settings, rules = RULES) {
   if (!isObject(settings)) throw new Error('settings is not a JSON object');
   if (settings.permissions !== undefined && !isObject(settings.permissions)) {
     throw new Error('settings.permissions is not an object');
   }
-  const current = settings.permissions?.deny ?? [];
-  if (!Array.isArray(current)) throw new Error('settings.permissions.deny is not an array');
-  const missing = deny.filter((r) => !current.includes(r));
   const out = structuredClone(settings);
-  if (missing.length) out.permissions = { ...(out.permissions ?? {}), deny: [...current, ...missing] };
-  return { settings: out, changed: missing.length > 0 };
+  let changed = false;
+  for (const [kind, ours] of Object.entries(rules)) {
+    const current = settings.permissions?.[kind] ?? [];
+    if (!Array.isArray(current)) throw new Error(`settings.permissions.${kind} is not an array`);
+    const missing = ours.filter((r) => !current.includes(r));
+    if (!missing.length) continue;
+    out.permissions = { ...(out.permissions ?? {}), [kind]: [...current, ...missing] };
+    changed = true;
+  }
+  return { settings: out, changed };
 }
 
-export function pinDeny(file) {
+export function pinRules(file) {
   const current = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  const { settings, changed } = mergeDeny(current);
+  const { settings, changed } = mergeRules(current);
   if (!changed) return 'unchanged';
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
@@ -73,9 +91,9 @@ if (isMain(import.meta.url)) {
   const file = userSettingsPath();
   let result;
   try {
-    result = pinDeny(file);
+    result = pinRules(file);
   } catch (err) {
     result = `skipped (${err.message})`;
   }
-  console.log(`cloud-tools: ${DENY.length} deny rules: ${result} ${file}`);
+  console.log(`cloud-tools: ${RULES.deny.length} deny, ${RULES.allow.length} allow: ${result} ${file}`);
 }

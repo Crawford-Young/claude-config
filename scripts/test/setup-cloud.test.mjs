@@ -21,7 +21,8 @@ function sandbox(siblings) {
   const repo = join(root, 'claude-config');
   mkdirSync(repo, { recursive: true });
   mkdirSync(home);
-  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs', 'scripts/cloud-tools.mjs', 'scripts/prices.json']) {
+  mkdirSync(join(base, 'bin'));
+  for (const item of ['setup.sh', 'setup-cloud.sh', 'workspace', 'skills', 'agents', 'rules', 'scripts/lib.mjs', 'scripts/cloud-hooks.mjs', 'scripts/cloud-compact.mjs', 'scripts/cloud-tools.mjs', 'scripts/merge-pr.sh', 'scripts/prices.json']) {
     cpSync(join(SRC, item), join(repo, item), { recursive: true });
   }
   for (const [name, marker] of Object.entries(siblings)) {
@@ -31,7 +32,7 @@ function sandbox(siblings) {
   const run = (env = {}) =>
     spawnSync('bash', [join(repo, 'setup-cloud.sh')], {
       encoding: 'utf8',
-      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1', SETUP_CLOUD_MANAGED_SETTINGS: join(base, 'etc', 'managed-settings.json'), ...env },
+      env: { PATH: process.env.PATH, HOME: home, SETUP_CLOUD_SKIP_TOOLCHAINS: '1', SETUP_CLOUD_BIN_DIR: join(base, 'bin'), SETUP_CLOUD_MANAGED_SETTINGS: join(base, 'etc', 'managed-settings.json'), ...env },
     });
   return { base, root, home, repo, run };
 }
@@ -58,6 +59,8 @@ test('links ~/code and generates CLAUDE.md with only the attached domains', { sk
   const user = JSON.parse(readFileSync(join(s.home, '.claude', 'settings.json'), 'utf8'));
   assert.equal(user.modelSettings['claude-opus-5-5'].autoCompactWindow, 200000);
   assert.ok(user.permissions.deny.includes('mcp__claude-artifacts'));
+  assert.ok(user.permissions.allow.includes('Bash(merge-pr *)'));
+  assert.equal(readFileSync(join(s.base, 'bin', 'merge-pr'), 'utf8'), readFileSync(join(SRC, 'scripts', 'merge-pr.sh'), 'utf8'));
 });
 
 test('a second run regenerates the same file; Tauri and Expo repos are apps', { skip }, () => {
@@ -158,7 +161,6 @@ function rokitSandbox(toml) {
   const releases = join(s.base, 'releases');
   const log = join(s.base, 'curl.log');
   mkdirSync(fake);
-  mkdirSync(bin);
   writeFileSync(join(fake, 'curl'), FAKE_CURL, { mode: 0o755 });
   writeFileSync(log, '');
   /** Publish a release asset at <owner>/<repo>/releases/download/<tag>/<asset> holding a `tool` that prints `tool version`. */

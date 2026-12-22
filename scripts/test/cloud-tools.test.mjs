@@ -1,13 +1,13 @@
 // node --test scripts/test/cloud-tools.test.mjs
-// cloud-tools.mjs appends deny rules for unused connector tools to the user settings. The merge is
-// pure; the CLI runs against a throwaway file, never the real ~/.claude.
+// cloud-tools.mjs appends deny rules for unused connector tools, and the allow rule for merging a
+// pull request, to the user settings. The merge is pure; the CLI runs against a throwaway file, never the real ~/.claude.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
-import { DENY, mergeDeny } from '../cloud-tools.mjs';
+import { ALLOW, DENY, mergeRules } from '../cloud-tools.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../cloud-tools.mjs', import.meta.url));
 const run = (user) => spawnHarness(SCRIPT, [], { env: { CLOUD_COMPACT_USER_SETTINGS: user } });
@@ -28,14 +28,21 @@ test('keeps the tools a director needs', () => {
 
 test('merge appends once, keeps other rules and keys, and is pure', () => {
   const input = { modelSettings: { a: 1 }, permissions: { allow: ['Bash'], deny: ['Owner(rule)'] } };
-  const { settings, changed } = mergeDeny(input);
+  const { settings, changed } = mergeRules(input);
   assert.ok(changed);
   assert.deepEqual(settings.permissions.deny, ['Owner(rule)', ...DENY]);
-  assert.deepEqual(settings.permissions.allow, ['Bash']);
+  assert.deepEqual(settings.permissions.allow, ['Bash', ...ALLOW]);
   assert.deepEqual(settings.modelSettings, { a: 1 });
-  assert.deepEqual(input.permissions.deny, ['Owner(rule)']);
-  assert.equal(mergeDeny(settings).changed, false);
-  assert.throws(() => mergeDeny({ permissions: { deny: 'x' } }), /deny is not an array/);
+  assert.deepEqual(input.permissions, { allow: ['Bash'], deny: ['Owner(rule)'] });
+  assert.equal(mergeRules(settings).changed, false);
+  assert.throws(() => mergeRules({ permissions: { deny: 'x' } }), /deny is not an array/);
+  assert.throws(() => mergeRules({ permissions: { allow: 'x' } }), /allow is not an array/);
+});
+
+test('a file that already has the deny rules still gets the allow rule', () => {
+  const { settings, changed } = mergeRules({ permissions: { deny: DENY } });
+  assert.ok(changed);
+  assert.deepEqual(settings.permissions, { deny: DENY, allow: ALLOW });
 });
 
 test('CLI creates the file, then leaves it unchanged; a broken file is skipped with exit 0', () => {
@@ -43,7 +50,7 @@ test('CLI creates the file, then leaves it unchanged; a broken file is skipped w
   const first = run(file);
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /written/);
-  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).permissions.deny, DENY);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).permissions, { deny: DENY, allow: ALLOW });
   assert.match(run(file).stdout, /unchanged/);
   writeFileSync(file, '[]');
   const bad = run(file);
