@@ -594,6 +594,13 @@
    "summary": "A unit's evidence via audit.mjs --session <name> --with-agents (every agent run under its windows too, per charge: a batch director with its issue-charged agents, #389), per-repo git activity, and the open debt issues (gh) naming files the unit touched, in one payload."
   },
   {
+   "id": "script:sdlc-metrics",
+   "kind": "script",
+   "label": "sdlc-metrics.mjs",
+   "file": "scripts/sdlc-metrics.mjs",
+   "summary": "Weekly markdown table per repo from the GitHub API: PRs merged, median lead time (build, review + CI), held-PR wait, revert rate, and the slowest stage; a scheduled task posts it on the pinned metrics issue (#492)."
+  },
+  {
    "id": "script:cleanup",
    "kind": "script",
    "label": "cleanup.mjs",
