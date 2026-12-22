@@ -41,7 +41,8 @@ test('merge appends once, keeps other rules and keys, and is pure', () => {
 });
 
 // A simplified version of Claude Code's matching: `*` is any text, spaces included, and a deny beats
-// an allow. The CLI is stricter on tabs, quoting, variables and compound commands.
+// an allow. The CLI is stricter on tabs, quoting, variables and compound commands, and looser on some
+// prefixes (`LANG=C`, `timeout 30`).
 const matches = (rule, cmd) => {
   const text = rule.slice('Bash('.length, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[\\s\\S]*');
   return new RegExp(`^${text}$`).test(cmd);
@@ -79,6 +80,14 @@ test('nothing else that carries the merge text is allowed', () => {
     `${PUT}zz%2Fcollaborators%2Fsomeone?x=/pulls/5/merge ${FIELDS}`,
     `${PUT}zz/pulls/5%2Fupdate-branch?x=/merge ${FIELDS}`,
     `${PUT}..%2Fother%2Fzz/pulls/5/merge ${FIELDS}`,
+    `${PUT}{branch}/pulls/5/merge ${FIELDS}`,
+    `${PUT}{repo}/pulls/5/merge ${FIELDS}`,
+    `${PUT}../pulls/5/merge ${FIELDS}`,
+    `${PUT}zz/pulls/../merge ${FIELDS}`,
+    `${PUT}zz/pulls/5/reviews/7/merge ${FIELDS}`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} -f commit_title=hi`,
+    `${PUT}zz/pulls/5/merge ${FIELDS} -F commit_message=@/etc/hostname`,
+    `${PUT}zz/pulls/5/merge -f merge_method=rebase -f content=eA== -f sha=8be5345`,
     `${PUT}../other/zz/pulls/5/merge ${FIELDS}`,
     `gh api -X PUT repos/other/zz/pulls/5/merge ${FIELDS}`,
     `${PUT}zz/pulls/5/merge -f merge_method=rebase`,
