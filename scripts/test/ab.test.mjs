@@ -41,7 +41,7 @@ import {
 import * as abLib from '../ab/ab-lib.mjs';
 import { anonymize, dropFiles, leaks, pathVariants } from '../ab/anonymize.mjs';
 import { blindId, buildPacket, exclusionReason, gradeTemplate } from '../ab/grade.mjs';
-import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, saveTranscripts, treeExplains, treeHasLine } from '../ab/round.mjs';
+import { TOKEN_PLACEHOLDER, heldTmpMapping, probeTmpMapping, redactSecret, saveTranscripts, treeExplains, treeHasLine, transcriptText } from '../ab/round.mjs';
 import * as canaryMod from '../ab/canary.mjs';
 import { analyzeRequests, canaryVerdict, deferralGap, startStub } from '../ab/canary.mjs';
 import { transcriptTokens } from '../ab/results-lib.mjs';
@@ -426,7 +426,52 @@ test('saveTranscripts (#286) copies past a folder and a file it cannot read, and
   assert.deepEqual(some.jsonl.split('\n').sort(), ['a.jsonl', 'c.jsonl']);
   assert.deepEqual([some.failed, some.unscanned], [[`${shut} (EACCES)`], ['b-shut']]);
   assert.equal(readFileSync(join(to, 'c', 'c.txt'), 'utf8'), 'c.txt');
-  assert.deepEqual(saveTranscripts(join(from, 'missing'), to), { jsonl: '', failed: [], unscanned: [] });
+});
+
+test('saveTranscripts (#286) follows no link, a link in place of the folder itself included, and names each one as unscanned', () => {
+  const from = join(tempDir('ab-links-'), 'projects');
+  const to = join(tempDir('ab-links-saved-'), 'transcripts');
+  const away = tempDir('ab-links-away-');
+  mkdirSync(join(from, 'k'), { recursive: true });
+  writeFileSync(join(from, 'k', 's.jsonl'), 'kept');
+  writeFileSync(join(away, 'hidden.jsonl'), 'hidden');
+  symlinkSync(away, join(from, 'k', 'folder'), 'junction');
+  const links = [join('k', 'folder')];
+  if (process.platform !== 'win32') {
+    symlinkSync(join(away, 'hidden.jsonl'), join(from, 'k', 'file.jsonl'));
+    symlinkSync(join(away, 'hidden.jsonl'), join(from, 'k', 'note.txt'));
+    links.unshift(join('k', 'file.jsonl'));
+    links.push(join('k', 'note.txt'));
+  }
+  const some = saveTranscripts(from, to);
+  assert.deepEqual([some.jsonl, some.unscanned.sort()], ['kept', links]);
+  assert.deepEqual(some.failed.sort(), links.map((f) => `${join(from, f)} (a link, not followed)`));
+  assert.deepEqual(readdirSync(join(to, 'k')), ['s.jsonl'], 'no link is copied');
+
+  const root = join(tempDir('ab-links-root-'), 'projects');
+  symlinkSync(away, root, 'junction');
+  assert.deepEqual(saveTranscripts(root, join(to, 'root')), { jsonl: '', failed: [`${root} (a link, not followed)`], unscanned: ['projects'] });
+});
+
+test('saveTranscripts (#286) does not call a missing folder, or one with no transcript in it, scanned', () => {
+  const from = join(tempDir('ab-none-'), 'projects');
+  const to = join(tempDir('ab-none-saved-'), 'transcripts');
+  assert.deepEqual(saveTranscripts(from, to), { jsonl: '', failed: [`${from} (ENOENT)`], unscanned: ['projects'] });
+  mkdirSync(join(from, 'k'), { recursive: true });
+  assert.deepEqual(saveTranscripts(from, to), { jsonl: '', failed: [], unscanned: ['projects'] });
+});
+
+test('saveTranscripts (#286) hands the scan the lines in the order a re-scan reads them', () => {
+  const from = join(tempDir('ab-order-'), 'projects');
+  const to = join(tempDir('ab-order-saved-'), 'transcripts');
+  for (const f of [['a', 'b', 'deep.jsonl'], ['a', 'z.jsonl'], ['c.jsonl']]) {
+    mkdirSync(dirname(join(from, ...f)), { recursive: true });
+    writeFileSync(join(from, ...f), f.at(-1));
+  }
+  mkdirSync(join(from, 'dir.jsonl'));
+  const { jsonl } = saveTranscripts(from, to);
+  assert.equal(jsonl.split('\n').length, 3);
+  assert.equal(jsonl, transcriptText(to));
 });
 
 test('parseClaudeJson reads cost, turns and duration from --output-format json, and flags unreadable output', () => {

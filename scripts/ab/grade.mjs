@@ -203,7 +203,7 @@ function main() {
   writeFileSync(keyFile, `${JSON.stringify(key, null, 2)}\n`);
   // Per arm, so attrition that hits one arm harder shows.
   const byArm = (list) => ARMS.map((a) => `${a} ${list.filter((x) => x.arm === a).length}`).join(', ');
-  log(`${written} packet(s) in ${join(out, 'packets')}; excluded as contaminated: ${byArm(key.excluded)}; held as still identifying their arm: ${byArm(key.held)} (reasons in the key); the arm key is ${keyFile} (never hand it to a grader)`);
+  log(`${written} packet(s) in ${join(out, 'packets')}; excluded as contaminated or unscanned: ${byArm(key.excluded)}; held as still identifying their arm: ${byArm(key.held)} (reasons in the key); the arm key is ${keyFile} (never hand it to a grader)`);
   const short = sample.length < USER_SAMPLE ? ` (short of ${USER_SAMPLE}: only ${eligible.length} gradable run(s))` : '';
   log(`second grader: ${written} packet(s) in ${join(out, GRADE_SLOTS[1].dir)}; user sample: ${sample.length} packet(s) in ${join(out, GRADE_SLOTS[2].dir)}${short}. Give each slot's packets to its own fresh grader; results.mjs joins the grades`);
 }
