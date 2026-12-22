@@ -40,7 +40,8 @@ test('merge appends once, keeps other rules and keys, and is pure', () => {
   assert.throws(() => mergeRules({ permissions: { allow: 'x' } }), /allow is not an array/);
 });
 
-// Claude Code's matching: `*` is any text, spaces included, and a deny beats an allow.
+// A simplified version of Claude Code's matching: `*` is any text, spaces included, and a deny beats
+// an allow. The CLI is stricter on tabs, quoting, variables and compound commands.
 const matches = (rule, cmd) => {
   const text = rule.slice('Bash('.length, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[\\s\\S]*');
   return new RegExp(`^${text}$`).test(cmd);
@@ -72,6 +73,12 @@ test('nothing else that carries the merge text is allowed', () => {
     `${PUT}zz/pulls/5/update-branch?x=/merge ${FIELDS}`,
     `${PUT}zz/pulls/5 -f a=/merge ${FIELDS}`,
     `${PUT}zz?x=/pulls/5/merge ${FIELDS} -X DELETE`,
+    `${PUT}zz?x=/pulls/5/merge ${FIELDS}`,
+    `${PUT}zz#/pulls/5/merge ${FIELDS}`,
+    `${PUT}zz%2Fcontents%2Fa.md?x=/pulls/5/merge ${FIELDS} -f message=hi -f content=eA== -f branch=main`,
+    `${PUT}zz%2Fcollaborators%2Fsomeone?x=/pulls/5/merge ${FIELDS}`,
+    `${PUT}zz/pulls/5%2Fupdate-branch?x=/merge ${FIELDS}`,
+    `${PUT}..%2Fother%2Fzz/pulls/5/merge ${FIELDS}`,
     `${PUT}../other/zz/pulls/5/merge ${FIELDS}`,
     `gh api -X PUT repos/other/zz/pulls/5/merge ${FIELDS}`,
     `${PUT}zz/pulls/5/merge -f merge_method=rebase`,

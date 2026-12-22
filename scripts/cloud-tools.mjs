@@ -8,7 +8,8 @@
  * 58.8k tokens for a director on 2026-12-18. A denied tool is dropped from the tool list of a session
  * that starts afterwards. A live session keeps the definitions it already loaded, so its cache holds.
  *
- * It also adds one permissions.allow rule (ALLOW, below) so a session can merge a pull request.
+ * It also adds one permissions.allow rule (ALLOW, below) so a session can merge a pull request, and
+ * deny rules for commands that only look like that merge (MERGE_DENY).
  *
  * Merges: rules already present (the owner's own included) stay; ours are appended once.
  */
@@ -57,13 +58,17 @@ export const ALLOW = [`Bash(${MERGE}*/pulls/*/merge -f merge_method=* -f sha=*)`
 /**
  * A `*` also matches spaces and slashes, so ALLOW alone would pass another endpoint or method that
  * carries the merge text in a field. Deny beats allow: these refuse a space or an extra path part
- * before `/merge`, and a second `-X` or any long flag after it. Text matching, not a boundary.
+ * before `/merge`, an encoded path (`%2F`), query or fragment, and a second `-X` or any long flag after
+ * it. Text matching, not a boundary.
  */
 export const MERGE_DENY = [
   `Bash(${MERGE}* */pulls/*/merge *)`,
   `Bash(${MERGE}*/*/pulls/*/merge *)`,
   `Bash(${MERGE}*/pulls/* */merge *)`,
   `Bash(${MERGE}*/pulls/*/*/merge *)`,
+  `Bash(${MERGE}*%*/merge *)`,
+  `Bash(${MERGE}*?*/merge *)`,
+  `Bash(${MERGE}*#*/merge *)`,
   `Bash(${MERGE}*/pulls/*/merge *-*X*)`,
   `Bash(${MERGE}*/pulls/*/merge *--*)`,
 ];
