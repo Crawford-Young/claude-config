@@ -229,7 +229,8 @@ export function pruneOlderThan(dir, ms, now) {
 // ---- claim: one parallel hook process at a time (#139) ----------------------
 // A lease, not a breakable lock, so there is no stale break to race: a hook makes
 // `<base>.lock.<epoch>` (epoch = now / CLAIM_LEASE_MS) with 'wx', then backs off if a
-// claim exists in an adjacent epoch or its own epoch rolled over meanwhile. Two
+// claim exists in an adjacent epoch. If its own epoch rolled over meanwhile it claims once
+// more in the new one, so a lone hook does not lose its note to the clock. Two
 // claimants in one epoch collide on 'wx'; in adjacent epochs each creates before it
 // checks, so at least one sees the other (both may back off: a skipped note, retried on
 // the next call). A crash-left claim blocks only its own and the adjacent epochs
@@ -241,8 +242,8 @@ export const claimFile = (base, epoch) => `${base}.lock.${epoch}`;
 
 /** Run `fn` under the claim on `base` → fn's result, or null when another hook holds it
  *  or it cannot be made — the caller skips its note, never blocks. `now` and `io` (the
- *  sweep's unlinkSync) are test seams. */
-export function withClaim(base, fn, now = Date.now, io = {}) {
+ *  sweep's unlinkSync) are test seams; `again` is the one retry after a rollover. */
+export function withClaim(base, fn, now = Date.now, io = {}, again = true) {
   const epoch = Math.floor(now() / CLAIM_LEASE_MS);
   const own = claimFile(base, epoch);
   try {
@@ -253,9 +254,10 @@ export function withClaim(base, fn, now = Date.now, io = {}) {
   }
   try {
     if (existsSync(claimFile(base, epoch - 1)) || existsSync(claimFile(base, epoch + 1))) return null;
-    if (Math.floor(now() / CLAIM_LEASE_MS) !== epoch) return null;
-    sweepClaims(base, epoch, io.unlinkSync ?? unlinkSync);
-    return fn();
+    if (Math.floor(now() / CLAIM_LEASE_MS) === epoch) {
+      sweepClaims(base, epoch, io.unlinkSync ?? unlinkSync);
+      return fn();
+    }
   } finally {
     try {
       unlinkSync(own);
@@ -263,6 +265,7 @@ export function withClaim(base, fn, now = Date.now, io = {}) {
       // already gone
     }
   }
+  return again ? withClaim(base, fn, now, io, false) : null;
 }
 
 /** Remove crash-left claims older than the adjacent epoch; they no longer block anyone. */
