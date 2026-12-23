@@ -18,6 +18,7 @@ Assign every shared, exclusive resource before briefing: a distinct **dev-server
 
 ## Run each unit
 
+- Before you assign a ticket, search merged PRs and the code for it, because old tickets are often already built.
 - Start each ticket with `node ~/code/claude-config/scripts/board.mjs start <repo>#<N> [--priority <Urgent|High|Medium|Low>] [--target <YYYY-MM-DD>]` (stamps an empty Start date with today and reports empty fields; also `set <ref> <todo|in-progress|review|qa|done>`, `sweep [--apply]`), then `node ~/code/claude-config/scripts/worktree.mjs new <repo-path> <slug> --branch chore/<slug>` (`feat/`/`fix/` by kind; harness work is `chore/`), so the board and the worktree never drift.
 - Brief each unit with Goal / Scope / Done-when and its singleton; forbid `git stash`, `reset --hard`, push and PR, because a stash in a shared repo can take another unit's work.
 - Keep rules every unit shares in one file beside the batch state, never in a scratchpad, and name the commit-message folder in each brief, because a scratchpad path dies with its session (the philosophy-audit batch's unit-rules.md named a dead one for two windows).

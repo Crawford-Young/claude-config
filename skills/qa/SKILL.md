@@ -15,7 +15,7 @@ node ~/code/claude-config/scripts/qa.mjs [repo] --gate e2e
 node ~/code/claude-config/scripts/qa.mjs [repo] --changed [base]   # inner loop: tests for changed files only
 ```
 
-Workers use `--changed` in inner loops (repo first, then the flag); the full `node scripts/qa.mjs <repo>` gate is what counts before a PR or a READY, since `--changed` skips lint, typecheck and e2e and finds tests by name or import graph only (a changed shared helper such as `lib.mjs` maps to no test). Its `NOTE` lines are not a pass, and changed code that no test covers is red, never green.
+Workers use `--changed` in inner loops (repo first, then the flag); the full `node scripts/qa.mjs <repo>` gate is what counts before a PR or a READY (in cloud, the PR's own CI can stand in where `cloud-company.md` allows it), since `--changed` skips lint, typecheck and e2e and finds tests by name or import graph only (a changed shared helper such as `lib.mjs` maps to no test). Its `NOTE` lines are not a pass, and changed code that no test covers is red, never green.
 
 A full run (no `--gate`, no `--changed`) also repeats the test gate as `test+365d`, node's clock a year ahead (`scripts/clock-shift.mjs`; file times move with it), so a hard-coded date fails today. On a clean tree it then stamps the verdict for HEAD — `qa-stamp: PASS <sha>` or `FAIL`, in `<git common dir>/qa-stamps/` — and bash-guard opens a PR only on a PASS commit (#386): commit first, run qa, then push and `gh pr create`. No stamp if HEAD or the tree changed during the run. Only qa.mjs writes a stamp.
 

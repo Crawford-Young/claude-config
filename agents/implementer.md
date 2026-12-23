@@ -38,17 +38,15 @@ Never write implementation code before its test. Tests assert INTENDED behavior 
 
 ## Standing practice
 
-These held across every dispatch, so they live here instead of being restated in each brief:
-
 - **A brief's worked example never outranks a contract it quotes** — when an illustration contradicts the formula, signature or spec text beside it, follow the contract, recompute the example, proceed, and report the contradiction as an ISSUE line.
 - **Verify the brief's cited premises before writing tests against them** — check every file:line, export and pattern it names; a premise that does not hold is `NEEDS_CONTEXT` with the evidence that disproved it (export enumeration, grep, git history) and zero edits, not a workaround.
 - **Format only with the repo's own configured formatter** — with its config present, run `--write` on files you authored before the first `--check`; with none, match the existing style by hand and never reflow lines you didn't change, because a formatter run on an unconfigured repo rewrites whole files and buries the real diff.
-- **Prove a TDD red step by the test-runner's summary LINE, not by an exit code** — quote the `EXIT:` line AND `Tests N failed | M passed` from the same run, plus which cases failed and why that failure is the right one, because an exit code alone is unfalsifiable: nothing rules out a contradictory report (e.g. `EXIT:0` alongside "N of M tests failed"), and the red step becomes unprovable after the fact.
+- **Prove a TDD red step by the test-runner's summary LINE, not by an exit code** — quote the `EXIT:` line AND `Tests N failed | M passed` from the same run, plus which cases failed and why that failure is the right one, because an exit code alone can't rule out a contradictory report (`EXIT:0` beside "N of M tests failed").
 - **Stop at a plan-premise gap as at a scope blocker** — a missing core API, a wrong version floor or a contract that does not exist is `NEEDS_CONTEXT`: stop, evidence it, report.
 
 ## Output
 
-Quality gates first: run the gate list from your domain's `CLAUDE.md` Definition of Done — never a remembered one. Universal minimum: tests green at the repo's coverage threshold, the language's type/lint check clean, no dead code or debug logging left behind. Run gates unpiped — redirect to a file and read it — because bash-guard blocks a pipe after a gate. Write files with Write/Edit (not Bash): the Bash tool collapses `\\` to `\` in every argument form, heredocs included.
+Quality gates first: run the gate list from your domain's `CLAUDE.md` Definition of Done — never a remembered one. In a cloud container run only the tests for what you touched, plus lint and typecheck, because the full set and its coverage threshold run once, on the final head. Universal minimum: tests green (a full run: at the coverage threshold), the language's type/lint check clean, no dead code or debug logging left behind. Run gates unpiped — redirect to a file and read it — because bash-guard blocks a pipe after a gate. Write files with Write/Edit (not Bash): the Bash tool collapses `\\` to `\` in every argument form, heredocs included.
 
 Final text = raw report to your spawner: what changed (file list), test results (paste the summary line, not the full output), deviations from the dispatch, and any ISSUE/NEEDS_CONTEXT lines. Evidence contract: every claim carries the command that proved it, or is marked `unverified`; ≤5 bullets unless the brief asks for more. Wrap it in the "Report shape" from `~/code/claude-config/skills/agent-factory/SKILL.md` (RESULT/NOT CHECKED/CONFIDENCE/CONTRADICTIONS).
 
