@@ -219,12 +219,25 @@ test('withClaim: one unlink refused while sweeping does not stop the rest of the
   assert.equal(readdirSync(dir).length, 1, 'the second was swept; only the refused one is left');
 });
 
-test('withClaim backs off when the lease epoch rolls over mid-claim', async () => {
-  const { withClaim, CLAIM_LEASE_MS } = await import(hooklibUrl);
+test('withClaim claims once more when the lease epoch rolls over mid-claim, and backs off at a second rollover', async () => {
+  const { withClaim, claimFile, CLAIM_LEASE_MS } = await import(hooklibUrl);
   const dir = join(home(), '.claude');
+  const base = join(dir, 's.json');
   let t = 5 * CLAIM_LEASE_MS - 1;
-  assert.equal(withClaim(join(dir, 's.json'), () => 'ran', () => t++), null);
+  let runs = 0;
+  assert.equal(withClaim(base, () => (runs++, 'ran'), () => t++), 'ran');
+  assert.equal(runs, 1);
+  assert.deepEqual(readdirSync(dir), [], 'both claims released');
+
+  t = 0;
+  assert.equal(withClaim(base, () => 'ran', () => (t += CLAIM_LEASE_MS)), null, 'every read is in a new epoch');
+  assert.equal(t, 4 * CLAIM_LEASE_MS, 'two attempts, two reads each');
   assert.deepEqual(readdirSync(dir), []);
+
+  writeFileSync(claimFile(base, 6), ''); // another hook holds the epoch after the rollover
+  t = 5 * CLAIM_LEASE_MS - 1;
+  assert.equal(withClaim(base, () => 'ran', () => t++), null);
+  assert.deepEqual(readdirSync(dir), ['s.json.lock.6']);
 });
 
 test('withClaim returns null without throwing when the lock cannot be made, and releases when fn throws', async () => {
