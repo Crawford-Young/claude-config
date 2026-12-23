@@ -3,7 +3,10 @@
  * cloud-compact.mjs — pins the auto-compact window to 200000 for every Claude model, and the effort
  * level of the models in EFFORT_PINS where none is set. A session runs it itself, at any time (idempotent, one output line):
  *
- *   node ~/code/claude-config/scripts/cloud-compact.mjs [managedSettingsFile]
+ *   node ~/code/claude-config/scripts/cloud-compact.mjs [--window=N] [managedSettingsFile]
+ *
+ * --window raises the window for one session, 200000 to 300000. It isn't remembered: a session with
+ * an exception (cloud-company.md) passes it on every run.
  *
  * Owner ruling 2026-12-17: "using the auto compact command is not reliable. sessions are going to
  * have to do that themselves whether through setup script or something else".
@@ -20,8 +23,8 @@
  * The owner's Settings value (2026-12-04) never reached a session either (effective_window 980000,
  * source model-default).
  *
- * Merges, never overwrites: every other key, model and hook stays. Exit 0 on every outcome: a broken
- * bootstrap must not block a session.
+ * Merges, never overwrites: every other key, model and hook stays. Exit 0 on every outcome but a bad
+ * argument (1, nothing written): a broken bootstrap must not block a session.
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -31,26 +34,28 @@ import { fileURLToPath } from 'node:url';
 import { isMain } from './lib.mjs';
 
 export const COMPACT_WINDOW = 200000;
+const MAX_WINDOW = 300000;
 export const PRICES_FILE = join(dirname(fileURLToPath(import.meta.url)), 'prices.json');
 
 export const MANAGED_SETTINGS = '/etc/claude-code/managed-settings.json';
 
 /** Owner rulings: "never past 300k"; 2026-12-17: directors compact under 200k (#489; 150000 compacted at 117k, three times in six minutes, measured 2026-12-17). */
-export const COMPACT_ENV = { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' };
+const compactEnv = (window) => ({ CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(window) });
+export const COMPACT_ENV = compactEnv(COMPACT_WINDOW);
 
 /** Unset effort is `medium` on these; the baseline is `high` (agents/ROUTING.md, user decision 2026-09-22). */
 const EFFORT_PINS = { 'claude-opus-5-6': 'high' };
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
-/** `settings` with COMPACT_ENV merged into its env → { settings, changed }. Pure. */
-export function mergeCompact(settings) {
+/** `settings` with the compact env merged into its env → { settings, changed }. Pure. */
+export function mergeCompact(settings, window = COMPACT_WINDOW) {
   if (!isObject(settings)) throw new Error('settings is not a JSON object');
   if (settings.env !== undefined && !isObject(settings.env)) throw new Error('settings.env is not an object');
   const out = structuredClone(settings);
   out.env = { ...(out.env ?? {}) };
   let changed = false;
-  for (const [k, v] of Object.entries(COMPACT_ENV)) {
+  for (const [k, v] of Object.entries(compactEnv(window))) {
     if (out.env[k] !== v) {
       out.env[k] = v;
       changed = true;
@@ -106,26 +111,51 @@ function pin(file, merge) {
   return 'written';
 }
 
-/** Merge COMPACT_ENV into the managed `file`, creating it when absent → 'written' | 'unchanged'. */
-export function pinCompact(file) {
-  return pin(file, mergeCompact);
+/** Merge the compact env into the managed `file`, creating it when absent → 'written' | 'unchanged'. */
+export function pinCompact(file, window = COMPACT_WINDOW) {
+  return pin(file, (s) => mergeCompact(s, window));
 }
 
 /** Merge the per-model window and effort pins into the user settings `file` → 'written' | 'unchanged'. */
-export function pinUserSettings(file, ids = claudeModelIds()) {
-  return pin(file, (s) => mergeModelWindow(s, ids));
+export function pinUserSettings(file, window = COMPACT_WINDOW, ids = claudeModelIds()) {
+  return pin(file, (s) => mergeModelWindow(s, ids, window));
 }
 
 export const userSettingsPath = () =>
   process.env.CLOUD_COMPACT_USER_SETTINGS || join(homedir(), '.claude', 'settings.json');
 
-if (isMain(import.meta.url)) {
+/** CLI args → { window, managed }; throws on an unknown flag or a window out of range. */
+function parseArgs(args) {
+  const out = { window: COMPACT_WINDOW, managed: MANAGED_SETTINGS };
+  for (const arg of args) {
+    if (!arg.startsWith('-') && !arg.includes('=')) {
+      out.managed = arg;
+      continue;
+    }
+    const window = Number(/^--window=(\d+)$/.exec(arg)?.[1]);
+    if (!(window >= COMPACT_WINDOW && window <= MAX_WINDOW)) {
+      throw new Error(`${arg}: expected --window=N, ${COMPACT_WINDOW} to ${MAX_WINDOW}`);
+    }
+    out.window = window;
+  }
+  return out;
+}
+
+function main() {
+  let args;
+  try {
+    args = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`cloud-compact: nothing written: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const { window, managed } = args;
   const userFile = userSettingsPath();
-  const managed = process.argv[2] ?? MANAGED_SETTINGS;
   const parts = [];
   for (const [label, file, fn] of [
-    ['user', userFile, () => pinUserSettings(userFile)],
-    ['managed', managed, () => pinCompact(managed)],
+    ['user', userFile, () => pinUserSettings(userFile, window)],
+    ['managed', managed, () => pinCompact(managed, window)],
   ]) {
     try {
       parts.push(`${label} ${fn()} ${file}`);
@@ -133,5 +163,7 @@ if (isMain(import.meta.url)) {
       parts.push(`${label} skipped ${file} (${err.message})`);
     }
   }
-  console.log(`cloud-compact: autoCompactWindow ${COMPACT_WINDOW}: ${parts.join('; ')}`);
+  console.log(`cloud-compact: autoCompactWindow ${window}: ${parts.join('; ')}`);
 }
+
+if (isMain(import.meta.url)) main();
