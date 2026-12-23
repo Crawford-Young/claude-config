@@ -4,7 +4,7 @@
 // the CLI runs against throwaway files in a temp HOME, never the real ~/.claude.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnHarness, tempDir } from './_spawn.mjs';
@@ -130,4 +130,38 @@ test('CLI keeps an effortLevel the user already set (#529)', () => {
   assert.equal(r.status, 0, r.stderr);
   const got = JSON.parse(readFileSync(user, 'utf8'));
   assert.deepEqual(got.modelSettings['claude-opus-5-6'], { effortLevel: 'medium', autoCompactWindow: 200000 });
+});
+
+const runWindow = (...args) => {
+  const user = join(tempDir('cloud-compact-user-'), 'settings.json');
+  const managed = join(tempDir('cloud-compact-'), 'managed-settings.json');
+  const go = (...a) => spawnHarness(SCRIPT, [...a, managed], { env: { CLOUD_COMPACT_USER_SETTINGS: user } });
+  const windows = () => [
+    JSON.parse(readFileSync(user, 'utf8')).modelSettings['claude-opus-5-6'].autoCompactWindow,
+    JSON.parse(readFileSync(managed, 'utf8')).env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+  ];
+  return { first: go(...args), go, windows, user, managed };
+};
+
+test('CLI --window sets both files, and a run without it goes back to 200000', () => {
+  const { first, go, windows } = runWindow('--window=260000');
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /autoCompactWindow 260000/);
+  assert.deepEqual(windows(), [260000, '260000']);
+  assert.equal(go().status, 0);
+  assert.deepEqual(windows(), [200000, '200000']);
+});
+
+test('CLI --window accepts 200000 and 300000', () => {
+  assert.deepEqual(runWindow('--window=200000').windows(), [200000, '200000']);
+  assert.deepEqual(runWindow('--window=300000').windows(), [300000, '300000']);
+});
+
+test('CLI refuses a window outside 200000 to 300000, or an unknown flag, and writes nothing', () => {
+  for (const arg of ['--window=300001', '--window=199999', '--window=', '--window=abc', '--window=2.5e5', '--window', '--windw=260000', '-window=260000', 'window=260000']) {
+    const { first, user, managed } = runWindow(arg);
+    assert.equal(first.status, 1, arg);
+    assert.match(first.stderr, /200000 to 300000/, arg);
+    assert.ok(!existsSync(user) && !existsSync(managed), arg);
+  }
 });
